@@ -16,6 +16,9 @@
 <div class="tsd-signature tsd-anchor-link" id="verify"><span class="tsd-kind-call-signature">verify</span><span class="tsd-signature-symbol">(</span><br/>    <span class="tsd-kind-parameter">thiz</span><span class="tsd-signature-symbol">:</span> <a href="../types/Assertion.html" class="tsd-signature-type tsd-kind-type-alias">Assertion</a><span class="tsd-signature-symbol">,</span><br/>    <span class="tsd-kind-parameter">aggregateHash</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">Uint8Array</span><span class="tsd-signature-symbol">,</span><br/>    <span class="tsd-kind-parameter">key</span><span class="tsd-signature-symbol">:</span> <a href="../types/AssertionKey.html" class="tsd-signature-type tsd-kind-type-alias">AssertionKey</a><span class="tsd-signature-symbol">,</span><br/>    <span class="tsd-kind-parameter">isLegacyTDF</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">boolean</span><span class="tsd-signature-symbol">,</span><br/>    <span class="tsd-kind-parameter">cryptoService</span><span class="tsd-signature-symbol">:</span> <a href="../types/CryptoService.html" class="tsd-signature-type tsd-kind-type-alias">CryptoService</a><span class="tsd-signature-symbol">,</span><br/><span class="tsd-signature-symbol">)</span><span class="tsd-signature-symbol">:</span> <span class="tsd-signature-type">Promise</span><span class="tsd-signature-symbol">&lt;</span><span class="tsd-signature-type">void</span><span class="tsd-signature-symbol">&gt;</span><a href="#verify" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></div>
 <div class="tsd-description">
 <div class="tsd-comment tsd-typography"><p>Verifies the signature of the assertion using the provided key.</p>
+<p>The binding is verified only with <code>key</code>, the key the reader selected for
+this assertion, and only with its configured algorithm. A <code>jwk</code> or <code>x5c</code>
+header in the binding is never used to verify it.</p>
 </div>
 <div class="tsd-parameters">
 <h4 class="tsd-parameters-title">Parameters</h4>
@@ -44,7 +47,7 @@
 <h4 class="tsd-anchor-link" id="throws-1">Throws<a href="#throws-1" aria-label="Permalink" class="tsd-anchor-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><use href="../assets/icons.svg#icon-anchor"></use></svg></a></h4><p>If the integrity check fails.</p>
 </div></div><aside class="tsd-sources">
 <ul>
-<li>Defined in <a href="https://github.com/opentdf/web-sdk/blob/a583631893e0c2124dd504e1b85a7f50b0e4a9b5/lib/tdf3/src/assertions.ts#L155">tdf3/src/assertions.ts:155</a></li></ul></aside></div></li></ul></section></div>
+<li>Defined in <a href="https://github.com/opentdf/web-sdk/blob/67244b9beaa0131533b15d268eeb8efc3a93a9cc/lib/tdf3/src/assertions.ts#L159">tdf3/src/assertions.ts:159</a></li></ul></aside></div></li></ul></section></div>
 <div class="col-sidebar">
 <div class="page-menu">
 <div class="tsd-navigation settings">
