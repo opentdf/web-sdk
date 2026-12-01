@@ -293,6 +293,41 @@ describe('Crypto Service', () => {
     expect(decrypted.payload.asString()).to.equal(rawData);
   });
 
+  for (const inputType of ['ArrayBuffer', 'Uint8Array'] as const) {
+    it(`uses a native-named wrapper to decrypt ${inputType} input`, async () => {
+      let decryptCalls = 0;
+      const provider = {
+        ...DefaultCryptoService,
+        decrypt: async (...args: Parameters<typeof decrypt>) => {
+          decryptCalls++;
+          return decrypt(...args);
+        },
+      };
+      const cipher = new AesGcmCipher(provider);
+      const key = await importSymmetricKey(crypto.getRandomValues(new Uint8Array(32)));
+      const iv = Binary.fromArrayBuffer(crypto.getRandomValues(new Uint8Array(12)).buffer);
+      const encrypted = await cipher.encrypt(Binary.fromString('wrapped provider'), key, iv);
+      const bytes = encrypted.payload.asArrayBuffer();
+      // An offset view also verifies that the provider receives only the ciphertext.
+      const padded = new Uint8Array(bytes.byteLength + 8);
+      padded.set(new Uint8Array(bytes), 4);
+      const input = inputType === 'ArrayBuffer' ? bytes : padded.subarray(4, -4);
+      const result = await cipher.decrypt(input, key);
+      expect(result.payload.asString()).to.equal('wrapped provider');
+      expect(decryptCalls).to.equal(1);
+
+      const failure = new Error('provider decrypt unavailable');
+      provider.decrypt = () => Promise.reject(failure);
+      let caught: unknown;
+      try {
+        await cipher.decrypt(input, key);
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).to.equal(failure);
+    });
+  }
+
   describe('generateECKeyPair', () => {
     it('should generate P-256 key pair', async () => {
       const keyPair = await generateECKeyPair('P-256');

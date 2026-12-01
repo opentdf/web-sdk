@@ -1,6 +1,7 @@
 import { Binary } from '../binary.js';
 import { Algorithms } from './algorithms.js';
 import { SymmetricCipher } from './symmetric-cipher-base.js';
+import * as NativeCryptoService from '../crypto/index.js';
 import { decryptBufferSource } from '../crypto/core/symmetric.js';
 import { concatUint8, toArrayBuffer, toCryptoBytes } from '../utils/index.js';
 import { ConfigurationError } from '../../../src/errors.js';
@@ -80,7 +81,13 @@ export class AesGcmCipher extends SymmetricCipher {
   ): Promise<DecryptResult> {
     const input = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
 
-    if (this.cryptoService.name === 'BrowserNativeCryptoService') {
+    // Only the unmodified native provider can bypass its decrypt callback.
+    // Wrappers may retain the native name while supplying their own crypto.
+    if (
+      (this.cryptoService === NativeCryptoService ||
+        this.cryptoService === NativeCryptoService.DefaultCryptoService) &&
+      this.cryptoService.decrypt === NativeCryptoService.decrypt
+    ) {
       return decryptBufferSource(
         toCryptoBytes(input.subarray(12)),
         key,
