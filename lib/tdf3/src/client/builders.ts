@@ -549,6 +549,11 @@ export type DecryptParams = {
   /** Decrypt selected portions of ciphertext; see {@link DecryptParamsBuilder#withRange}. */
   range?: DecryptRange;
   noVerifyAssertions?: boolean;
+  /**
+   * Type of session key to use for wrapping responses. When omitted, each KAO uses
+   * its ML-KEM level for `mlkem-wrapped`, or RSA-2048 otherwise. An unreadable or
+   * unrecognized ML-KEM envelope defaults to ML-KEM-1024.
+   */
   wrappingKeyAlgorithm?: KasPublicKeyAlgorithm;
   fulfillableObligationFQNs?: string[];
 };
