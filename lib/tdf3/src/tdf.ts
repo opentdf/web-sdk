@@ -45,7 +45,6 @@ import {
   isMlKemKeyAlgorithm,
   type KeyAlgorithm,
   type KeyPair,
-  MLKEM_KEY_ALGORITHMS,
   mlKemAlgorithmToLevel,
   type SymmetricKey,
 } from './crypto/declarations.js';
@@ -74,6 +73,7 @@ import { derivePrefetchWindow } from './utils/prefetch-window.js';
 import { type DecryptRange, planPlaintextRange } from './utils/plaintext-range.js';
 import { getZtdfSalt } from './crypto/salt.js';
 import { decodeKemEnvelopeDer } from './crypto/core/mlkem-asn1.js';
+import { mlKemAlgorithmForCiphertextLength } from './crypto/core/mlkem.js';
 import type { Payload } from './models/payload.js';
 import {
   getRequiredObligationFQNs,
@@ -1126,11 +1126,7 @@ export function resolveSessionKeyAlgorithm(
     const { kemCiphertext } = decodeKemEnvelopeDer(
       new Uint8Array(base64.decodeArrayBuffer(kao.wrappedKey ?? ''))
     );
-    return (
-      MLKEM_KEY_ALGORITHMS.find(
-        (algorithm) => MLKEM_CT_SIZES[mlKemAlgorithmToLevel(algorithm)] === kemCiphertext.length
-      ) ?? 'mlkem:1024'
-    );
+    return mlKemAlgorithmForCiphertextLength(kemCiphertext.length) ?? 'mlkem:1024';
   } catch {
     // Keep an ML-KEM session even for malformed KAOs; the KAS will reject the KAO.
     return 'mlkem:1024';
