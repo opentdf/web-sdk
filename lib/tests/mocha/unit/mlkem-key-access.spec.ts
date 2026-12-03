@@ -1,16 +1,94 @@
 import { expect } from 'chai';
 
-import { MlKemWrapped } from '../../../tdf3/src/models/key-access.js';
+import { MlKemWrapped, type KeyAccessObject } from '../../../tdf3/src/models/key-access.js';
+import { PUBLIC_KEY_ALGORITHMS } from '../../../src/access.js';
 import type { Policy } from '../../../tdf3/src/models/policy.js';
 import { base64 } from '../../../src/encodings/index.js';
 import { ConfigurationError } from '../../../src/errors.js';
 import type { CryptoService, PublicKey } from '../../../tdf3/src/crypto/declarations.js';
+import {
+  MLKEM_KEY_ALGORITHMS,
+  mlKemAlgorithmToLevel,
+} from '../../../tdf3/src/crypto/declarations.js';
 import { Binary } from '../../../tdf3/src/binary.js';
-import { importSymmetricKey } from '../../../tdf3/src/crypto/index.js';
-import { decodeKemEnvelopeDer } from '../../../tdf3/src/crypto/core/mlkem-asn1.js';
+import {
+  DefaultCryptoService,
+  generateMlKemKeyPair,
+  importSymmetricKey,
+} from '../../../tdf3/src/crypto/index.js';
+import {
+  decodeKemEnvelopeDer,
+  encodeKemEnvelopeDer,
+} from '../../../tdf3/src/crypto/core/mlkem-asn1.js';
+import { resolveSessionKeyAlgorithm } from '../../../tdf3/src/tdf.js';
 
 // ML-KEM-768 ciphertext length, per FIPS 203.
 const MLKEM768_CT_LEN = 1088;
+
+describe('resolveSessionKeyAlgorithm', () => {
+  const kao: KeyAccessObject = {
+    type: 'mlkem-wrapped',
+    url: 'https://example.com',
+    protocol: 'kas',
+  };
+
+  for (const type of ['wrapped', 'ec-wrapped', 'mlkem-wrapped', 'remote'] as const) {
+    for (const requested of PUBLIC_KEY_ALGORITHMS) {
+      it(`preserves explicit ${requested} for ${type}, even with a malformed wrapped key`, () => {
+        expect(
+          resolveSessionKeyAlgorithm({ ...kao, type, wrappedKey: 'invalid!' }, requested)
+        ).to.equal(requested);
+      });
+    }
+  }
+
+  for (const algorithm of MLKEM_KEY_ALGORITHMS) {
+    it(`matches a KAO written by MlKemWrapped at ${algorithm}`, async () => {
+      const keys = await generateMlKemKeyPair(mlKemAlgorithmToLevel(algorithm));
+      const wrapped = new MlKemWrapped(
+        kao.url,
+        'test-kid',
+        await DefaultCryptoService.exportPublicKeyPem(keys.publicKey),
+        {},
+        DefaultCryptoService,
+        undefined,
+        algorithm
+      );
+      const keyAccess = await wrapped.write(
+        { uuid: 'test-policy' },
+        await importSymmetricKey(new Uint8Array(32)),
+        ''
+      );
+      expect(resolveSessionKeyAlgorithm(Object.freeze(keyAccess))).to.equal(algorithm);
+    });
+  }
+
+  for (const [description, wrappedKey] of [
+    ['missing', undefined],
+    ['empty', ''],
+    ['invalid base64', 'invalid!'],
+    ['invalid DER', base64.encode('not a DER envelope')],
+  ] as const) {
+    it(`defaults to ML-KEM-1024 for a ${description} wrapped key`, () => {
+      expect(resolveSessionKeyAlgorithm({ ...kao, wrappedKey })).to.equal('mlkem:1024');
+    });
+  }
+
+  for (const length of [0, 768, 1087, 1089, 1567, 1569]) {
+    it(`defaults to ML-KEM-1024 for an unknown ciphertext size (${length})`, () => {
+      const wrappedKey = base64.encodeArrayBuffer(
+        encodeKemEnvelopeDer(new Uint8Array(length), new Uint8Array(60))
+      );
+      expect(resolveSessionKeyAlgorithm({ ...kao, wrappedKey })).to.equal('mlkem:1024');
+    });
+  }
+
+  for (const type of ['wrapped', 'ec-wrapped'] as const) {
+    it(`defaults to RSA-2048 for ${type}`, () => {
+      expect(resolveSessionKeyAlgorithm({ ...kao, type })).to.equal('rsa:2048');
+    });
+  }
+});
 
 // Minimal CryptoService stub covering only what MlKemWrapped.write() touches:
 // ML-KEM encapsulation, AES-GCM wrap of the DEK, and the policy-binding HMAC.

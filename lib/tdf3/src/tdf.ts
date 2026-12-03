@@ -73,6 +73,7 @@ import { derivePrefetchWindow } from './utils/prefetch-window.js';
 import { type DecryptRange, planPlaintextRange } from './utils/plaintext-range.js';
 import { getZtdfSalt } from './crypto/salt.js';
 import { decodeKemEnvelopeDer } from './crypto/core/mlkem-asn1.js';
+import { mlKemAlgorithmForCiphertextLength } from './crypto/core/mlkem.js';
 import type { Payload } from './models/payload.js';
 import {
   getRequiredObligationFQNs,
@@ -1110,6 +1111,28 @@ function signingAlgForKeyAlgorithm(algorithm: KeyAlgorithm): AsymmetricSigningAl
   }
 }
 
+/** Resolve the rewrap session algorithm for one KAO, preserving explicit caller choices. */
+export function resolveSessionKeyAlgorithm(
+  kao: KeyAccessObject,
+  requested?: KasPublicKeyAlgorithm
+): KasPublicKeyAlgorithm {
+  if (requested !== undefined) {
+    return requested;
+  }
+  if (kao.type !== 'mlkem-wrapped') {
+    return 'rsa:2048';
+  }
+  try {
+    const { kemCiphertext } = decodeKemEnvelopeDer(
+      new Uint8Array(base64.decodeArrayBuffer(kao.wrappedKey ?? ''))
+    );
+    return mlKemAlgorithmForCiphertextLength(kemCiphertext.length) ?? 'mlkem:1024';
+  } catch {
+    // Keep an ML-KEM session even for malformed KAOs; the KAS will reject the KAO.
+    return 'mlkem:1024';
+  }
+}
+
 async function unwrapKey({
   manifest,
   allowedKases,
@@ -1138,24 +1161,25 @@ async function unwrapKey({
   const splitPotentials = splitLookupTableFactory(keyAccess, allowedKases);
 
   async function tryKasRewrap(keySplitInfo: KeyAccessObject): Promise<RewrapResponseData> {
+    const sessionKeyAlgorithm = resolveSessionKeyAlgorithm(keySplitInfo, wrappingKeyAlgorithm);
     const url = `${keySplitInfo.url}/v2/rewrap`;
     let ephemeralEncryptionKeys: KeyPair;
-    if (wrappingKeyAlgorithm === 'ec:secp256r1') {
+    if (sessionKeyAlgorithm === 'ec:secp256r1') {
       // Generate EC key pair via CryptoService (returns opaque keys)
       ephemeralEncryptionKeys = await cryptoService.generateECKeyPair('P-256');
-    } else if (wrappingKeyAlgorithm === 'rsa:2048' || !wrappingKeyAlgorithm) {
+    } else if (sessionKeyAlgorithm === 'rsa:2048') {
       // generateKeyPair() returns opaque keys
       ephemeralEncryptionKeys = await cryptoService.generateKeyPair();
-    } else if (isMlKemKeyAlgorithm(wrappingKeyAlgorithm)) {
+    } else if (isMlKemKeyAlgorithm(sessionKeyAlgorithm)) {
       if (!cryptoService.generateMlKemKeyPair) {
         throw new ConfigurationError(
           'CryptoService does not support ML-KEM (generateMlKemKeyPair)'
         );
       }
-      const level = mlKemAlgorithmToLevel(wrappingKeyAlgorithm);
+      const level = mlKemAlgorithmToLevel(sessionKeyAlgorithm);
       ephemeralEncryptionKeys = await cryptoService.generateMlKemKeyPair(level);
     } else {
-      throw new ConfigurationError(`Unsupported wrapping key algorithm [${wrappingKeyAlgorithm}]`);
+      throw new ConfigurationError(`Unsupported wrapping key algorithm [${sessionKeyAlgorithm}]`);
     }
 
     // Export public key to PEM for protobuf request
@@ -1238,7 +1262,7 @@ async function unwrapKey({
       case 'kasWrappedKey': {
         const entityWrappedKey = result.result.value;
 
-        if (wrappingKeyAlgorithm === 'ec:secp256r1') {
+        if (sessionKeyAlgorithm === 'ec:secp256r1') {
           // Import KAS session public key from PEM
           const sessionPublicKeyOpaque = await cryptoService.importPublicKey(sessionPublicKey, {
             usage: 'derive',
@@ -1273,24 +1297,24 @@ async function unwrapKey({
           };
         }
 
-        if (wrappingKeyAlgorithm && isMlKemKeyAlgorithm(wrappingKeyAlgorithm)) {
+        if (isMlKemKeyAlgorithm(sessionKeyAlgorithm)) {
           // The KAS rewrap response uses the platform's canonical ML-KEM
           // "direct key wrap" container:
           //   DER( kemEnvelope { [0] kemCiphertext, [1] encryptedDek } )
           // where encryptedDek = nonce(12) || aes_ct || tag(16) and the AES-256
           // key is the raw ML-KEM shared secret (no HKDF).
-          const level = mlKemAlgorithmToLevel(wrappingKeyAlgorithm);
+          const level = mlKemAlgorithmToLevel(sessionKeyAlgorithm);
           const { kemCiphertext, encryptedDek } = decodeKemEnvelopeDer(entityWrappedKey);
           const expectedCtLen = MLKEM_CT_SIZES[level];
           if (kemCiphertext.length !== expectedCtLen) {
             throw new DecryptError(
-              `malformed ML-KEM wrapped key for ${wrappingKeyAlgorithm}: KEM ciphertext is ${kemCiphertext.length} bytes, expected ${expectedCtLen}`
+              `malformed ML-KEM wrapped key for ${sessionKeyAlgorithm}: KEM ciphertext is ${kemCiphertext.length} bytes, expected ${expectedCtLen}`
             );
           }
           // encryptedDek must hold at least a 12B nonce and a 16B GCM tag.
           if (encryptedDek.length < 12 + 16) {
             throw new DecryptError(
-              `malformed ML-KEM wrapped key for ${wrappingKeyAlgorithm}: encrypted DEK is only ${encryptedDek.length} bytes`
+              `malformed ML-KEM wrapped key for ${sessionKeyAlgorithm}: encrypted DEK is only ${encryptedDek.length} bytes`
             );
           }
           const iv = encryptedDek.slice(0, 12);
