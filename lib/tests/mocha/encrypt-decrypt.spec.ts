@@ -4,6 +4,7 @@ import sinon from 'sinon';
 
 import { getMocks } from '../mocks/index.js';
 import type { KasPublicKeyAlgorithm } from '../../src/access.js';
+import { fetchKasPubKey as fetchKasPubKeyRpc } from '../../src/access/access-rpc.js';
 import type { AuthProvider, HttpRequest } from '../../src/auth/auth.js';
 import type { CryptoService, KeyInfo } from '../../tdf3/index.js';
 import { AesGcmCipher, Binary, SplitKey, WebCryptoService } from '../../tdf3/index.js';
@@ -284,6 +285,112 @@ describe('rewrap error cases', function () {
 describe('encrypt decrypt test', function () {
   const expectedVal = 'hello world';
   const kasUrl = `http://localhost:3000`;
+
+  for (const [encapKeyType, expectedSessionAlgorithm] of [
+    ['mlkem:768', 'mlkem:768'],
+    ['mlkem:1024', 'mlkem:1024'],
+    ['rsa:2048', 'RSA-OAEP'],
+    ['ec:secp256r1', 'RSA-OAEP'],
+  ] as const) {
+    it(`defaults the rewrap session for ${encapKeyType} to ${expectedSessionAlgorithm}`, async () => {
+      const client = new Client.Client({
+        kasEndpoint: kasUrl,
+        platformUrl: kasUrl,
+        dpopKeys: Mocks.entityKeyPair(),
+        clientId: 'id',
+        authProvider,
+      });
+      // Seed the requested KAS key: the mock's WellKnown base key is always EC.
+      const keyInfo = await fetchKasPubKeyRpc(kasUrl, encapKeyType);
+      client.kasKeyInfoCache.push([kasUrl, encapKeyType, keyInfo.kid, Promise.resolve(keyInfo)]);
+      const encryptedStream = await client.encrypt({
+        wrappingKeyAlgorithm: encapKeyType,
+        offline: true,
+        scope: { dissem: ['user@domain.com'], attributes: [] },
+        source: new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(expectedVal));
+            controller.close();
+          },
+        }),
+      });
+      assert.equal(
+        encryptedStream.manifest.encryptionInformation.keyAccess[0].type,
+        encapKeyType.startsWith('mlkem:')
+          ? 'mlkem-wrapped'
+          : encapKeyType === 'rsa:2048'
+            ? 'wrapped'
+            : 'ec-wrapped'
+      );
+
+      const fetchSpy = sinon.spy(globalThis, 'fetch');
+      try {
+        const decryptedStream = await client.decrypt({
+          source: { type: 'stream', location: encryptedStream.stream },
+        });
+        assert.equal(await decryptedStream.toString(), expectedVal);
+        const responses = await Promise.all(fetchSpy.returnValues);
+        const rewrapResponses = responses.filter(
+          (response) => new URL(response.url).pathname === '/kas.AccessService/Rewrap'
+        );
+        assert.lengthOf(rewrapResponses, 1);
+        assert.equal(
+          rewrapResponses[0].headers.get('x-test-client-key-algorithm'),
+          expectedSessionAlgorithm,
+          'mock KAS must receive the expected clientPublicKey algorithm'
+        );
+      } finally {
+        fetchSpy.restore();
+      }
+    });
+  }
+
+  it('resolves default rewrap sessions independently for mixed key splits', async () => {
+    const client = new Client.Client({
+      kasEndpoint: kasUrl,
+      platformUrl: kasUrl,
+      dpopKeys: Mocks.entityKeyPair(),
+      clientId: 'id',
+      authProvider,
+    });
+    const splitAlgorithms = ['rsa:2048', 'mlkem:768', 'mlkem:1024', 'ec:secp256r1'] as const;
+    const keyInfos = await Promise.all(
+      splitAlgorithms.map((algorithm) => fetchKasPubKeyRpc(kasUrl, algorithm))
+    );
+    for (const keyInfo of keyInfos) {
+      client.kasKeyInfoCache.push([kasUrl, undefined, keyInfo.kid, Promise.resolve(keyInfo)]);
+    }
+    const encryptedStream = await client.encrypt({
+      offline: true,
+      scope: { dissem: ['user@domain.com'], attributes: [] },
+      splitPlan: keyInfos.map(({ kid }, index) => ({ kas: kasUrl, kid, sid: String(index) })),
+      source: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(expectedVal));
+          controller.close();
+        },
+      }),
+    });
+    assert.deepEqual(
+      encryptedStream.manifest.encryptionInformation.keyAccess.map(({ type }) => type),
+      ['wrapped', 'mlkem-wrapped', 'mlkem-wrapped', 'ec-wrapped']
+    );
+
+    const fetchSpy = sinon.spy(globalThis, 'fetch');
+    try {
+      const decryptedStream = await client.decrypt({
+        source: { type: 'stream', location: encryptedStream.stream },
+      });
+      assert.equal(await decryptedStream.toString(), expectedVal);
+      const responses = await Promise.all(fetchSpy.returnValues);
+      const rewrapAlgorithms = responses
+        .filter((response) => new URL(response.url).pathname === '/kas.AccessService/Rewrap')
+        .map((response) => response.headers.get('x-test-client-key-algorithm'));
+      assert.sameMembers(rewrapAlgorithms, ['RSA-OAEP', 'mlkem:768', 'mlkem:1024', 'RSA-OAEP']);
+    } finally {
+      fetchSpy.restore();
+    }
+  });
 
   for (const encapKeyType of [
     'ec:secp256r1',

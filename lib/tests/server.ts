@@ -323,6 +323,15 @@ const kasHandler = async (req: IncomingMessage, res: ServerResponse) => {
         }
       }
 
+      // Expose the received session-key algorithm for Node and browser assertions.
+      res.setHeader('Access-Control-Expose-Headers', 'x-test-client-key-algorithm');
+      res.setHeader(
+        'x-test-client-key-algorithm',
+        clientMlKemLevel !== undefined
+          ? `mlkem:${clientMlKemLevel}`
+          : clientPublicKey!.algorithm.name
+      );
+
       const keyAccessObject = rewrap.requests?.[0]?.keyAccessObjects?.[0]?.keyAccessObject;
       const kaoheader = keyAccessObject?.header;
       const isZTDF = !kaoheader || kaoheader.length === 0;
