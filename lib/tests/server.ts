@@ -306,31 +306,27 @@ const kasHandler = async (req: IncomingMessage, res: ServerResponse) => {
       );
       let clientKeyRaw: Uint8Array | undefined;
       let clientMlKemLevel: 768 | 1024 | undefined;
+      let clientPublicKey: CryptoKey | undefined;
+      let clientKeyAlgorithm: string;
       if (isMlKemSpkiDer(clientDer)) {
         const decoded = decodeMlKemSpkiDer(clientDer);
         clientMlKemLevel = decoded.level;
         clientKeyRaw = decoded.rawKey;
-      }
-      const isMLKEMClient = clientMlKemLevel !== undefined;
-
-      let clientPublicKey: CryptoKey | undefined;
-      if (!isMLKEMClient) {
+        clientKeyAlgorithm = `mlkem:${clientMlKemLevel}`;
+      } else {
         clientPublicKey = await pemPublicToCrypto(rewrap.clientPublicKey);
         if (!clientPublicKey || clientPublicKey.type !== 'public') {
           res.writeHead(400);
           res.end('{"error": "Invalid client public key"}');
           return;
         }
+        clientKeyAlgorithm = clientPublicKey.algorithm.name;
       }
+      const isMLKEMClient = clientMlKemLevel !== undefined;
 
       // Expose the received session-key algorithm for Node and browser assertions.
       res.setHeader('Access-Control-Expose-Headers', 'x-test-client-key-algorithm');
-      res.setHeader(
-        'x-test-client-key-algorithm',
-        clientMlKemLevel !== undefined
-          ? `mlkem:${clientMlKemLevel}`
-          : clientPublicKey!.algorithm.name
-      );
+      res.setHeader('x-test-client-key-algorithm', clientKeyAlgorithm);
 
       const keyAccessObject = rewrap.requests?.[0]?.keyAccessObjects?.[0]?.keyAccessObject;
       const kaoheader = keyAccessObject?.header;
