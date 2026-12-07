@@ -289,8 +289,8 @@ describe('encrypt decrypt test', function () {
   for (const [encapKeyType, expectedSessionAlgorithm] of [
     ['mlkem:768', 'mlkem:768'],
     ['mlkem:1024', 'mlkem:1024'],
-    ['rsa:2048', 'RSA-OAEP'],
-    ['ec:secp256r1', 'RSA-OAEP'],
+    ['rsa:2048', 'mlkem:1024'],
+    ['ec:secp256r1', 'mlkem:1024'],
   ] as const) {
     it(`defaults the rewrap session for ${encapKeyType} to ${expectedSessionAlgorithm}`, async () => {
       const client = new Client.Client({
@@ -386,10 +386,251 @@ describe('encrypt decrypt test', function () {
       const rewrapAlgorithms = responses
         .filter((response) => new URL(response.url).pathname === '/kas.AccessService/Rewrap')
         .map((response) => response.headers.get('x-test-client-key-algorithm'));
-      assert.sameMembers(rewrapAlgorithms, ['RSA-OAEP', 'mlkem:768', 'mlkem:1024', 'RSA-OAEP']);
+      assert.sameMembers(rewrapAlgorithms, ['mlkem:1024', 'mlkem:768', 'mlkem:1024', 'mlkem:1024']);
     } finally {
       fetchSpy.restore();
     }
+  });
+
+  it('supports explicit rsa:4096 rewrap session keys', async () => {
+    const client = new Client.Client({
+      kasEndpoint: kasUrl,
+      platformUrl: kasUrl,
+      dpopKeys: Mocks.entityKeyPair(),
+      clientId: 'id',
+      authProvider,
+    });
+    const keyInfo = await fetchKasPubKeyRpc(kasUrl, 'rsa:2048');
+    client.kasKeyInfoCache.push([kasUrl, 'rsa:2048', keyInfo.kid, Promise.resolve(keyInfo)]);
+    const encryptedStream = await client.encrypt({
+      wrappingKeyAlgorithm: 'rsa:2048',
+      offline: true,
+      scope: { dissem: ['user@domain.com'], attributes: [] },
+      source: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(expectedVal));
+          controller.close();
+        },
+      }),
+    });
+
+    const fetchSpy = sinon.spy(globalThis, 'fetch');
+    try {
+      const decryptedStream = await client.decrypt({
+        wrappingKeyAlgorithm: 'rsa:4096',
+        source: { type: 'stream', location: encryptedStream.stream },
+      });
+      assert.equal(await decryptedStream.toString(), expectedVal);
+      const responses = await Promise.all(fetchSpy.returnValues);
+      const rewrapAlgorithms = responses
+        .filter((response) => new URL(response.url).pathname === '/kas.AccessService/Rewrap')
+        .map((response) => response.headers.get('x-test-client-key-algorithm'));
+      assert.deepEqual(rewrapAlgorithms, ['rsa:4096']);
+    } finally {
+      fetchSpy.restore();
+    }
+  });
+
+  for (const [encapKeyType, rejectMode, expectedInitialAlg] of [
+    ['mlkem:768', 'parse-failure', 'mlkem:768'],
+    ['rsa:2048', 'parse-failure', 'mlkem:1024'],
+    ['rsa:2048', 'unsupported-type', 'mlkem:1024'],
+  ] as const) {
+    it(`falls back to rsa:4096 when KAS rejects default ML-KEM (${encapKeyType}, ${rejectMode})`, async () => {
+      const rejectingAuthProvider: AuthProvider = {
+        updateClientPublicKey: async () => {},
+        withCreds: (httpReq: HttpRequest) =>
+          Promise.resolve({
+            ...httpReq,
+            headers: { ...httpReq.headers, 'x-test-reject-mlkem-client-key': rejectMode },
+          }),
+      };
+      const client = new Client.Client({
+        kasEndpoint: kasUrl,
+        platformUrl: kasUrl,
+        dpopKeys: Mocks.entityKeyPair(),
+        clientId: 'id',
+        authProvider: rejectingAuthProvider,
+      });
+      const keyInfo = await fetchKasPubKeyRpc(kasUrl, encapKeyType);
+      client.kasKeyInfoCache.push([kasUrl, encapKeyType, keyInfo.kid, Promise.resolve(keyInfo)]);
+      const encryptedStream = await client.encrypt({
+        wrappingKeyAlgorithm: encapKeyType,
+        offline: true,
+        scope: { dissem: ['user@domain.com'], attributes: [] },
+        source: new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(expectedVal));
+            controller.close();
+          },
+        }),
+      });
+
+      const fetchSpy = sinon.spy(globalThis, 'fetch');
+      try {
+        const decryptedStream = await client.decrypt({
+          source: { type: 'stream', location: encryptedStream.stream },
+        });
+        assert.equal(await decryptedStream.toString(), expectedVal);
+        const responses = await Promise.all(fetchSpy.returnValues);
+        const rewrapAlgorithms = responses
+          .filter((response) => new URL(response.url).pathname === '/kas.AccessService/Rewrap')
+          .map((response) => response.headers.get('x-test-client-key-algorithm'));
+        assert.deepEqual(rewrapAlgorithms, [expectedInitialAlg, 'rsa:4096']);
+      } finally {
+        fetchSpy.restore();
+      }
+    });
+  }
+
+  it('does not fall back when wrappingKeyAlgorithm is explicitly set to ML-KEM', async () => {
+    const rejectingAuthProvider: AuthProvider = {
+      updateClientPublicKey: async () => {},
+      withCreds: (httpReq: HttpRequest) =>
+        Promise.resolve({
+          ...httpReq,
+          headers: { ...httpReq.headers, 'x-test-reject-mlkem-client-key': 'unsupported-type' },
+        }),
+    };
+    const client = new Client.Client({
+      kasEndpoint: kasUrl,
+      platformUrl: kasUrl,
+      dpopKeys: Mocks.entityKeyPair(),
+      clientId: 'id',
+      authProvider: rejectingAuthProvider,
+    });
+    const keyInfo = await fetchKasPubKeyRpc(kasUrl, 'rsa:2048');
+    client.kasKeyInfoCache.push([kasUrl, 'rsa:2048', keyInfo.kid, Promise.resolve(keyInfo)]);
+    const encryptedStream = await client.encrypt({
+      wrappingKeyAlgorithm: 'rsa:2048',
+      offline: true,
+      scope: { dissem: ['user@domain.com'], attributes: [] },
+      source: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(expectedVal));
+          controller.close();
+        },
+      }),
+    });
+
+    const fetchSpy = sinon.spy(globalThis, 'fetch');
+    try {
+      const error = await rejection(
+        client.decrypt({
+          wrappingKeyAlgorithm: 'mlkem:1024',
+          source: { type: 'stream', location: encryptedStream.stream },
+        })
+      );
+      assert.instanceOf(error, InvalidFileError);
+      const responses = await Promise.all(fetchSpy.returnValues);
+      const rewrapAlgorithms = responses
+        .filter((response) => new URL(response.url).pathname === '/kas.AccessService/Rewrap')
+        .map((response) => response.headers.get('x-test-client-key-algorithm'));
+      assert.deepEqual(rewrapAlgorithms, ['mlkem:1024']);
+    } finally {
+      fetchSpy.restore();
+    }
+  });
+
+  it('does not fall back on non-clientPublicKey 400 InvalidArgument errors', async () => {
+    const badRequestAuthProvider: AuthProvider = {
+      updateClientPublicKey: async () => {},
+      withCreds: (httpReq: HttpRequest) =>
+        Promise.resolve({
+          ...httpReq,
+          headers: { ...httpReq.headers, 'x-test-connect-invalid-argument': 'bad request' },
+        }),
+    };
+    const client = new Client.Client({
+      kasEndpoint: kasUrl,
+      platformUrl: kasUrl,
+      dpopKeys: Mocks.entityKeyPair(),
+      clientId: 'id',
+      authProvider: badRequestAuthProvider,
+    });
+    const keyInfo = await fetchKasPubKeyRpc(kasUrl, 'rsa:2048');
+    client.kasKeyInfoCache.push([kasUrl, 'rsa:2048', keyInfo.kid, Promise.resolve(keyInfo)]);
+    const encryptedStream = await client.encrypt({
+      wrappingKeyAlgorithm: 'rsa:2048',
+      offline: true,
+      scope: { dissem: ['user@domain.com'], attributes: [] },
+      source: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(expectedVal));
+          controller.close();
+        },
+      }),
+    });
+
+    const fetchSpy = sinon.spy(globalThis, 'fetch');
+    try {
+      const error = await rejection(
+        client.decrypt({
+          source: { type: 'stream', location: encryptedStream.stream },
+        })
+      );
+      assert.instanceOf(error, InvalidFileError);
+      const responses = await Promise.all(fetchSpy.returnValues);
+      const rewrapAlgorithms = responses
+        .filter((response) => new URL(response.url).pathname === '/kas.AccessService/Rewrap')
+        .map((response) => response.headers.get('x-test-client-key-algorithm'));
+      assert.deepEqual(rewrapAlgorithms, ['mlkem:1024']);
+    } finally {
+      fetchSpy.restore();
+    }
+  });
+
+  it('uses rsa:4096 directly when default ML-KEM is unavailable on a custom CryptoService', async () => {
+    const rsaOnlyCryptoService: CryptoService = {
+      ...WebCryptoService,
+      generateMlKemKeyPair: undefined,
+      mlKemDecapsulate: undefined,
+    };
+    const client = new Client.Client({
+      kasEndpoint: kasUrl,
+      platformUrl: kasUrl,
+      dpopKeys: Mocks.entityKeyPair(),
+      clientId: 'id',
+      authProvider,
+      cryptoService: rsaOnlyCryptoService,
+    });
+    const keyInfo = await fetchKasPubKeyRpc(kasUrl, 'rsa:2048');
+    client.kasKeyInfoCache.push([kasUrl, 'rsa:2048', keyInfo.kid, Promise.resolve(keyInfo)]);
+    const encryptedStream = await client.encrypt({
+      wrappingKeyAlgorithm: 'rsa:2048',
+      offline: true,
+      scope: { dissem: ['user@domain.com'], attributes: [] },
+      source: new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(expectedVal));
+          controller.close();
+        },
+      }),
+    });
+    const tdfBytes = await encryptedStream.toBuffer();
+
+    const fetchSpy = sinon.spy(globalThis, 'fetch');
+    try {
+      const decryptedStream = await client.decrypt({
+        source: { type: 'buffer', location: tdfBytes },
+      });
+      assert.equal(await decryptedStream.toString(), expectedVal);
+      const responses = await Promise.all(fetchSpy.returnValues);
+      const rewrapAlgorithms = responses
+        .filter((response) => new URL(response.url).pathname === '/kas.AccessService/Rewrap')
+        .map((response) => response.headers.get('x-test-client-key-algorithm'));
+      assert.deepEqual(rewrapAlgorithms, ['rsa:4096']);
+    } finally {
+      fetchSpy.restore();
+    }
+
+    const explicitErr = await rejection(
+      client.decrypt({
+        wrappingKeyAlgorithm: 'mlkem:1024',
+        source: { type: 'buffer', location: tdfBytes },
+      })
+    );
+    assert.instanceOf(explicitErr, ConfigurationError);
   });
 
   for (const encapKeyType of [

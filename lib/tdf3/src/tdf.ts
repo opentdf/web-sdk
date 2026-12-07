@@ -43,9 +43,11 @@ import {
   type CryptoService,
   type DecryptResult,
   isMlKemKeyAlgorithm,
+  isRsaKeyAlgorithm,
   type KeyAlgorithm,
   type KeyPair,
   mlKemAlgorithmToLevel,
+  rsaAlgorithmToModulusBits,
   type SymmetricKey,
 } from './crypto/declarations.js';
 import { Algorithms } from './ciphers/index.js';
@@ -1111,7 +1113,13 @@ function signingAlgForKeyAlgorithm(algorithm: KeyAlgorithm): AsymmetricSigningAl
   }
 }
 
-/** Resolve the rewrap session algorithm for one KAO, preserving explicit caller choices. */
+const DEFAULT_MLKEM_SESSION_KEY_ALGORITHM: KasPublicKeyAlgorithm = 'mlkem:1024';
+const FALLBACK_SESSION_KEY_ALGORITHM: KasPublicKeyAlgorithm = 'rsa:4096';
+
+/**
+ * Resolve the rewrap session algorithm for one KAO, preserving explicit caller choices.
+ * Defaults to the KAO's ML-KEM level for `mlkem-wrapped`, and ML-KEM-1024 otherwise.
+ */
 export function resolveSessionKeyAlgorithm(
   kao: KeyAccessObject,
   requested?: KasPublicKeyAlgorithm
@@ -1120,17 +1128,29 @@ export function resolveSessionKeyAlgorithm(
     return requested;
   }
   if (kao.type !== 'mlkem-wrapped') {
-    return 'rsa:2048';
+    return DEFAULT_MLKEM_SESSION_KEY_ALGORITHM;
   }
   try {
     const { kemCiphertext } = decodeKemEnvelopeDer(
       new Uint8Array(base64.decodeArrayBuffer(kao.wrappedKey ?? ''))
     );
-    return mlKemAlgorithmForCiphertextLength(kemCiphertext.length) ?? 'mlkem:1024';
+    return (
+      mlKemAlgorithmForCiphertextLength(kemCiphertext.length) ?? DEFAULT_MLKEM_SESSION_KEY_ALGORITHM
+    );
   } catch {
     // Keep an ML-KEM session even for malformed KAOs; the KAS will reject the KAO.
-    return 'mlkem:1024';
+    return DEFAULT_MLKEM_SESSION_KEY_ALGORITHM;
   }
+}
+
+/**
+ * Returns true when a KAS rejected the rewrap request's `clientPublicKey` with a
+ * 400 InvalidArgument error (e.g. an older KAS that cannot parse ML-KEM SPKIs, or
+ * a KAS with ML-KEM disabled). Used to gate automatic RSA-4096 fallback without
+ * downgrading on auth, authorization, service, or tamper/policy errors.
+ */
+export function isClientPublicKeyRejectionError(error: unknown): boolean {
+  return error instanceof InvalidFileError && /client\s*public\s*key/i.test(error.message);
 }
 
 async function unwrapKey({
@@ -1160,16 +1180,20 @@ async function unwrapKey({
   const { keyAccess } = manifest.encryptionInformation;
   const splitPotentials = splitLookupTableFactory(keyAccess, allowedKases);
 
-  async function tryKasRewrap(keySplitInfo: KeyAccessObject): Promise<RewrapResponseData> {
-    const sessionKeyAlgorithm = resolveSessionKeyAlgorithm(keySplitInfo, wrappingKeyAlgorithm);
+  async function executeKasRewrap(
+    keySplitInfo: KeyAccessObject,
+    sessionKeyAlgorithm: KasPublicKeyAlgorithm
+  ): Promise<RewrapResponseData> {
     const url = `${keySplitInfo.url}/v2/rewrap`;
     let ephemeralEncryptionKeys: KeyPair;
     if (sessionKeyAlgorithm === 'ec:secp256r1') {
       // Generate EC key pair via CryptoService (returns opaque keys)
       ephemeralEncryptionKeys = await cryptoService.generateECKeyPair('P-256');
-    } else if (sessionKeyAlgorithm === 'rsa:2048') {
+    } else if (isRsaKeyAlgorithm(sessionKeyAlgorithm)) {
       // generateKeyPair() returns opaque keys
-      ephemeralEncryptionKeys = await cryptoService.generateKeyPair();
+      ephemeralEncryptionKeys = await cryptoService.generateKeyPair(
+        rsaAlgorithmToModulusBits(sessionKeyAlgorithm)
+      );
     } else if (isMlKemKeyAlgorithm(sessionKeyAlgorithm)) {
       if (!cryptoService.generateMlKemKeyPair) {
         throw new ConfigurationError(
@@ -1369,6 +1393,31 @@ async function unwrapKey({
       default: {
         throw new DecryptError('KAS rewrap response missing wrapped key');
       }
+    }
+  }
+
+  async function tryKasRewrap(keySplitInfo: KeyAccessObject): Promise<RewrapResponseData> {
+    const sessionKeyAlgorithm = resolveSessionKeyAlgorithm(keySplitInfo, wrappingKeyAlgorithm);
+    const canFallbackToRsa =
+      wrappingKeyAlgorithm === undefined && isMlKemKeyAlgorithm(sessionKeyAlgorithm);
+
+    if (
+      canFallbackToRsa &&
+      (!cryptoService.generateMlKemKeyPair || !cryptoService.mlKemDecapsulate)
+    ) {
+      return await executeKasRewrap(keySplitInfo, FALLBACK_SESSION_KEY_ALGORITHM);
+    }
+
+    try {
+      return await executeKasRewrap(keySplitInfo, sessionKeyAlgorithm);
+    } catch (error) {
+      if (canFallbackToRsa && isClientPublicKeyRejectionError(error)) {
+        console.info(
+          `KAS rejected default ML-KEM session key (${sessionKeyAlgorithm}); falling back to ${FALLBACK_SESSION_KEY_ALGORITHM}`
+        );
+        return await executeKasRewrap(keySplitInfo, FALLBACK_SESSION_KEY_ALGORITHM);
+      }
+      throw error;
     }
   }
 
