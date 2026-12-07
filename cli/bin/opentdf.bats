@@ -109,3 +109,13 @@
   [[ $output == *"@opentdf/sdk\":\""* ]]
   [[ $output == *"tdfSpecVersion\":\""* ]]
 }
+
+@test "does not hardcode a default for --rewrapKeyType" {
+  run $BATS_TEST_DIRNAME/opentdf.mjs --help
+  [ "$status" -eq 0 ]
+  block=$(printf '%s\n' "$output" | awk '/--rewrapKeyType/{flag=1} flag && /^ *--/ && !/--rewrap/{exit} flag{print}')
+  echo "$block"
+  [[ $block == *"--rewrapKeyType"* ]]
+  [[ $block == *"mlkem:1024"* ]]
+  [[ $block != *"[default:"* ]]
+}
