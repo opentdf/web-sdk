@@ -31,6 +31,22 @@ bin/opentdf.mjs \
 The input to `decrypt` may be a local path or an `http(s)` URL, which is read with HTTP Range
 requests.
 
+### Session encryption mechanism
+
+On `decrypt`, `--session-encryption-mechanism` overrides the ephemeral key mechanism used to
+protect KAS rewrap responses (`mlkem:1024`, `mlkem:768`, `rsa:4096`, `rsa:2048`, `ec:secp256r1`).
+Omitting the flag delegates to the SDK default (`mlkem:1024`, with automatic one-time fallback to
+`rsa:4096` if the KAS rejects the ML-KEM `clientPublicKey`). Passing an explicit value disables
+automatic fallback.
+
+```sh
+bin/opentdf.mjs <auth options> --session-encryption-mechanism rsa:4096 \
+  decrypt sample.tdf
+```
+
+`--rewrapKeyType` and `--rewrap-encapsulation-algorithm` remain available as deprecated aliases
+that warn on `stderr` and cannot be combined with `--session-encryption-mechanism`.
+
 ### Decrypting part of a file
 
 `decrypt` can decrypt selected portions of ciphertext. `--offset` and `--length` are byte positions

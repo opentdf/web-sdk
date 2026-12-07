@@ -826,7 +826,7 @@ function App() {
                       )
                     }
                   >
-                    <option value="">Auto (ML-KEM)</option>
+                    <option value="">Auto (ML-KEM-1024)</option>
                     <option value="mlkem:1024">ML-KEM-1024</option>
                     <option value="mlkem:768">ML-KEM-768</option>
                     <option value="rsa:4096">RSA-4096</option>

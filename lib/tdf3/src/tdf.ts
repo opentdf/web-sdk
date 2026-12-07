@@ -75,7 +75,6 @@ import { derivePrefetchWindow } from './utils/prefetch-window.js';
 import { type DecryptRange, planPlaintextRange } from './utils/plaintext-range.js';
 import { getZtdfSalt } from './crypto/salt.js';
 import { decodeKemEnvelopeDer } from './crypto/core/mlkem-asn1.js';
-import { mlKemAlgorithmForCiphertextLength } from './crypto/core/mlkem.js';
 import type { Payload } from './models/payload.js';
 import {
   getRequiredObligationFQNs,
@@ -355,10 +354,9 @@ export type DecryptConfiguration = {
   maxConcurrentSegmentBatches?: number;
   /**
    * Session encryption mechanism to use for KAS rewrap responses. When omitted,
-   * each KAO uses its ML-KEM level for `mlkem-wrapped` or ML-KEM-1024 otherwise,
-   * falling back to RSA-4096 if the KAS rejects the ML-KEM `clientPublicKey`
-   * (or if the configured `CryptoService` does not support ML-KEM). Explicit
-   * values disable fallback.
+   * defaults to `mlkem:1024` across all KAO types, falling back once to `rsa:4096`
+   * if the KAS rejects the ML-KEM `clientPublicKey` (or if the configured
+   * `CryptoService` does not support ML-KEM). Explicit values disable fallback.
    */
   sessionEncryptionMechanism?: KasPublicKeyAlgorithm;
   /**
@@ -1149,30 +1147,15 @@ export function resolveRequestedSessionEncryptionMechanism(
 }
 
 /**
- * Resolve the rewrap session algorithm for one KAO, preserving explicit caller choices.
- * Defaults to the KAO's ML-KEM level for `mlkem-wrapped`, and ML-KEM-1024 otherwise.
+ * Resolve the rewrap session encryption mechanism, preserving explicit caller
+ * choices and defaulting to `mlkem:1024` across all KAO types when omitted.
  */
 export function resolveSessionKeyAlgorithm(
-  kao: KeyAccessObject,
+  kao?: KeyAccessObject,
   requested?: KasPublicKeyAlgorithm
 ): KasPublicKeyAlgorithm {
-  if (requested !== undefined) {
-    return requested;
-  }
-  if (kao.type !== 'mlkem-wrapped') {
-    return DEFAULT_MLKEM_SESSION_KEY_ALGORITHM;
-  }
-  try {
-    const { kemCiphertext } = decodeKemEnvelopeDer(
-      new Uint8Array(base64.decodeArrayBuffer(kao.wrappedKey ?? ''))
-    );
-    return (
-      mlKemAlgorithmForCiphertextLength(kemCiphertext.length) ?? DEFAULT_MLKEM_SESSION_KEY_ALGORITHM
-    );
-  } catch {
-    // Keep an ML-KEM session even for malformed KAOs; the KAS will reject the KAO.
-    return DEFAULT_MLKEM_SESSION_KEY_ALGORITHM;
-  }
+  void kao;
+  return requested ?? DEFAULT_MLKEM_SESSION_KEY_ALGORITHM;
 }
 
 /**

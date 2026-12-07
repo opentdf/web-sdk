@@ -84,6 +84,30 @@ const client = new OpenTDF({
 });
 ```
 
+## Session Encryption Mechanism (Rewrap)
+
+When decrypting via `client.read()` / `client.open()` (`ReadOptions`) or `TDF3Client.decrypt()`
+(`DecryptParams`), `sessionEncryptionMechanism` controls the ephemeral key mechanism used to
+protect the KAS rewrap response (`mlkem:1024`, `mlkem:768`, `rsa:4096`, `rsa:2048`, or
+`ec:secp256r1`):
+
+- **Default (`undefined`):** Always selects `mlkem:1024` across all key access object types. If the
+  KAS rejects the ML-KEM `clientPublicKey` with HTTP 400 / `InvalidArgument` (for example, an older
+  KAS or one with ML-KEM disabled), or if a custom `CryptoService` does not implement ML-KEM, the
+  SDK automatically falls back once to `rsa:4096`.
+- **Explicit value:** Disables automatic fallback (fail-closed) and rejects unsupported mechanisms
+  with `ConfigurationError`.
+
+```typescript
+const plainText = await client.read({
+  source: { type: 'buffer', location: encrypted },
+  sessionEncryptionMechanism: 'rsa:4096', // omit to use mlkem:1024 with rsa:4096 fallback
+});
+```
+
+`wrappingKeyAlgorithm` on decrypt options is deprecated in favor of `sessionEncryptionMechanism`
+(passing both with different values throws `ConfigurationError`).
+
 ## Validate an existing TDF
 
 Use `isValidTdf` before storing or forwarding a TDF. Like the Go SDK's

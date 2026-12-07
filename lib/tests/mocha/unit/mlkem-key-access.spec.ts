@@ -54,7 +54,7 @@ describe('resolveSessionKeyAlgorithm', () => {
   }
 
   for (const algorithm of MLKEM_KEY_ALGORITHMS) {
-    it(`matches a KAO written by MlKemWrapped at ${algorithm}`, async () => {
+    it(`always defaults to ML-KEM-1024 for a KAO written by MlKemWrapped at ${algorithm}`, async () => {
       const keys = await generateMlKemKeyPair(mlKemAlgorithmToLevel(algorithm));
       const wrapped = new MlKemWrapped(
         kao.url,
@@ -70,7 +70,7 @@ describe('resolveSessionKeyAlgorithm', () => {
         await importSymmetricKey(new Uint8Array(32)),
         ''
       );
-      expect(resolveSessionKeyAlgorithm(Object.freeze(keyAccess))).to.equal(algorithm);
+      expect(resolveSessionKeyAlgorithm(Object.freeze(keyAccess))).to.equal('mlkem:1024');
     });
   }
 

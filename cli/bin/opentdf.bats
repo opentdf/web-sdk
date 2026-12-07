@@ -110,6 +110,7 @@
   [[ $output == *"@opentdf/sdk\":\""* ]]
   [[ $output == *"tdfSpecVersion\":\""* ]]
   [[ $output == *"\"session-key-mlkem\""* ]]
+  [[ $output == *"\"session-encryption-mechanism-default-mlkem\""* ]]
   [[ $output == *"\"session-key-rsa4096\""* ]]
 }
 
@@ -119,7 +120,7 @@
   block=$(printf '%s\n' "$output" | awk '/--session-encryption-mechanism/{flag=1} flag && /^ *--/ && !/--session-encryption-mechanism/{exit} flag{print}')
   echo "$block"
   [[ $block == *"--session-encryption-mechanism"* ]]
-  [[ $block == *"ML-KEM"* ]]
+  [[ $block == *"mlkem:1024"* ]]
   [[ $block == *"rsa:4096"* ]]
   [[ $block != *"[default:"* ]]
 }

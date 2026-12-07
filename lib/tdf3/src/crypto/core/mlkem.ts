@@ -1,9 +1,6 @@
 import { ml_kem768, ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
 import {
   type KeyPair,
-  MLKEM_KEY_ALGORITHMS,
-  mlKemAlgorithmToLevel,
-  type MlKemKeyAlgorithm,
   type PrivateKey,
   type PublicKey,
   type SymmetricKey,
@@ -26,13 +23,6 @@ export const MLKEM_CT_SIZES: Record<768 | 1024, number> = {
   768: 1088,
   1024: 1568,
 };
-
-/** Find the ML-KEM algorithm for a ciphertext byte length, or undefined for an unknown size. */
-export function mlKemAlgorithmForCiphertextLength(length: number): MlKemKeyAlgorithm | undefined {
-  return MLKEM_KEY_ALGORITHMS.find(
-    (algorithm) => MLKEM_CT_SIZES[mlKemAlgorithmToLevel(algorithm)] === length
-  );
-}
 
 function assertMlKemLevel(key: PublicKey | PrivateKey): 768 | 1024 {
   const level = key.mlKemLevel;

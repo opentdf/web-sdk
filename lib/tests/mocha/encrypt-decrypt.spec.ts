@@ -287,13 +287,8 @@ describe('encrypt decrypt test', function () {
   const expectedVal = 'hello world';
   const kasUrl = `http://localhost:3000`;
 
-  for (const [encapKeyType, expectedSessionAlgorithm] of [
-    ['mlkem:768', 'mlkem:768'],
-    ['mlkem:1024', 'mlkem:1024'],
-    ['rsa:2048', 'mlkem:1024'],
-    ['ec:secp256r1', 'mlkem:1024'],
-  ] as const) {
-    it(`defaults the rewrap session for ${encapKeyType} to ${expectedSessionAlgorithm}`, async () => {
+  for (const encapKeyType of ['mlkem:768', 'mlkem:1024', 'rsa:2048', 'ec:secp256r1'] as const) {
+    it(`defaults the rewrap session for ${encapKeyType} to mlkem:1024`, async () => {
       const client = new Client.Client({
         kasEndpoint: kasUrl,
         platformUrl: kasUrl,
@@ -337,7 +332,7 @@ describe('encrypt decrypt test', function () {
         assert.lengthOf(rewrapResponses, 1);
         assert.equal(
           rewrapResponses[0].headers.get('x-test-client-key-algorithm'),
-          expectedSessionAlgorithm,
+          'mlkem:1024',
           'mock KAS must receive the expected clientPublicKey algorithm'
         );
       } finally {
@@ -346,7 +341,7 @@ describe('encrypt decrypt test', function () {
     });
   }
 
-  it('resolves default rewrap sessions independently for mixed key splits', async () => {
+  it('defaults all splits to mlkem:1024 for mixed key splits', async () => {
     const client = new Client.Client({
       kasEndpoint: kasUrl,
       platformUrl: kasUrl,
@@ -387,7 +382,12 @@ describe('encrypt decrypt test', function () {
       const rewrapAlgorithms = responses
         .filter((response) => new URL(response.url).pathname === '/kas.AccessService/Rewrap')
         .map((response) => response.headers.get('x-test-client-key-algorithm'));
-      assert.sameMembers(rewrapAlgorithms, ['mlkem:1024', 'mlkem:768', 'mlkem:1024', 'mlkem:1024']);
+      assert.sameMembers(rewrapAlgorithms, [
+        'mlkem:1024',
+        'mlkem:1024',
+        'mlkem:1024',
+        'mlkem:1024',
+      ]);
     } finally {
       fetchSpy.restore();
     }
@@ -511,10 +511,10 @@ describe('encrypt decrypt test', function () {
     assert.include(conflictErr.message, 'Conflicting session encryption mechanisms');
   });
 
-  for (const [encapKeyType, rejectMode, expectedInitialAlg] of [
-    ['mlkem:768', 'parse-failure', 'mlkem:768'],
-    ['rsa:2048', 'parse-failure', 'mlkem:1024'],
-    ['rsa:2048', 'unsupported-type', 'mlkem:1024'],
+  for (const [encapKeyType, rejectMode] of [
+    ['mlkem:768', 'parse-failure'],
+    ['rsa:2048', 'parse-failure'],
+    ['rsa:2048', 'unsupported-type'],
   ] as const) {
     it(`falls back to rsa:4096 when KAS rejects default ML-KEM (${encapKeyType}, ${rejectMode})`, async () => {
       const rejectingAuthProvider: AuthProvider = {
@@ -556,7 +556,7 @@ describe('encrypt decrypt test', function () {
         const rewrapAlgorithms = responses
           .filter((response) => new URL(response.url).pathname === '/kas.AccessService/Rewrap')
           .map((response) => response.headers.get('x-test-client-key-algorithm'));
-        assert.deepEqual(rewrapAlgorithms, [expectedInitialAlg, 'rsa:4096']);
+        assert.deepEqual(rewrapAlgorithms, ['mlkem:1024', 'rsa:4096']);
       } finally {
         fetchSpy.restore();
       }
