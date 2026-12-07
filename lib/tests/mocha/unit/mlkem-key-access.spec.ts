@@ -4,7 +4,14 @@ import { MlKemWrapped, type KeyAccessObject } from '../../../tdf3/src/models/key
 import { PUBLIC_KEY_ALGORITHMS } from '../../../src/access.js';
 import type { Policy } from '../../../tdf3/src/models/policy.js';
 import { base64 } from '../../../src/encodings/index.js';
-import { ConfigurationError } from '../../../src/errors.js';
+import {
+  ConfigurationError,
+  InvalidFileError,
+  NetworkError,
+  PermissionDeniedError,
+  ServiceError,
+  UnauthenticatedError,
+} from '../../../src/errors.js';
 import type { CryptoService, PublicKey } from '../../../tdf3/src/crypto/declarations.js';
 import {
   MLKEM_KEY_ALGORITHMS,
@@ -20,7 +27,10 @@ import {
   decodeKemEnvelopeDer,
   encodeKemEnvelopeDer,
 } from '../../../tdf3/src/crypto/core/mlkem-asn1.js';
-import { resolveSessionKeyAlgorithm } from '../../../tdf3/src/tdf.js';
+import {
+  isClientPublicKeyRejectionError,
+  resolveSessionKeyAlgorithm,
+} from '../../../tdf3/src/tdf.js';
 
 // ML-KEM-768 ciphertext length, per FIPS 203.
 const MLKEM768_CT_LEN = 1088;
@@ -83,9 +93,50 @@ describe('resolveSessionKeyAlgorithm', () => {
     });
   }
 
-  for (const type of ['wrapped', 'ec-wrapped'] as const) {
-    it(`defaults to RSA-2048 for ${type}`, () => {
-      expect(resolveSessionKeyAlgorithm({ ...kao, type })).to.equal('rsa:2048');
+  for (const type of ['wrapped', 'ec-wrapped', 'remote'] as const) {
+    it(`defaults to ML-KEM-1024 for ${type}`, () => {
+      expect(resolveSessionKeyAlgorithm({ ...kao, type })).to.equal('mlkem:1024');
+    });
+  }
+});
+
+describe('isClientPublicKeyRejectionError', () => {
+  for (const message of [
+    '400 for [https://kas.example]: rewrap bad request [[invalid_argument] clientPublicKey parse failure]',
+    '400 for [https://kas.example]: rewrap bad request [[invalid_argument] clientPublicKey unsupported type]',
+    '400 for [https://kas.example]: rewrap bad request [{"error": "Invalid client public key"}]',
+  ]) {
+    it(`matches InvalidFileError: ${message}`, () => {
+      expect(isClientPublicKeyRejectionError(new InvalidFileError(message))).to.be.true;
+    });
+  }
+
+  for (const [label, error] of [
+    [
+      'generic bad request (tamper/policy)',
+      new InvalidFileError('400 for [https://kas.example]: rewrap bad request [bad request]'),
+    ],
+    [
+      'unsupported key type',
+      new InvalidFileError(
+        '400 for [https://kas.example]: rewrap bad request [unsupported key type]'
+      ),
+    ],
+    [
+      'invalid ephemeral public key',
+      new InvalidFileError(
+        '400 for [https://kas.example]: rewrap bad request [invalid ephemeral public key]'
+      ),
+    ],
+    ['UnauthenticatedError', new UnauthenticatedError('401 clientPublicKey parse failure')],
+    ['PermissionDeniedError', new PermissionDeniedError('403 clientPublicKey unsupported type')],
+    ['ServiceError', new ServiceError('500 clientPublicKey parse failure')],
+    ['NetworkError', new NetworkError('clientPublicKey parse failure')],
+    ['plain Error', new Error('clientPublicKey parse failure')],
+    ['non-error string', 'clientPublicKey parse failure'],
+  ] as const) {
+    it(`does not match ${label}`, () => {
+      expect(isClientPublicKeyRejectionError(error)).to.be.false;
     });
   }
 });
