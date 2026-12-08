@@ -86,4 +86,13 @@ describe('DecryptParamsBuilder', () => {
       'length'
     );
   });
+
+  it('should store sessionEncryptionMechanism', () => {
+    const params = new DecryptParamsBuilder()
+      .withStringSource('ciphertext')
+      .withSessionEncryptionMechanism('rsa:4096')
+      .build();
+
+    expect(params.sessionEncryptionMechanism).to.equal('rsa:4096');
+  });
 });

@@ -10,6 +10,7 @@ import {
   isRootIntegrityAlgorithm,
   isSegmentIntegrityAlgorithm,
   loadTDFStream,
+  resolveRequestedSessionEncryptionMechanism,
   ROOT_INTEGRITY_ALGORITHM,
   SEGMENT_INTEGRITY_ALGORITHM,
   validatePolicyObject,
@@ -834,9 +835,14 @@ export class Client {
     maxConcurrentSegmentBatches,
     range,
     segmentBatchSize,
+    sessionEncryptionMechanism,
     wrappingKeyAlgorithm,
     fulfillableObligationFQNs = [],
   }: DecryptParams): Promise<DecoratedReadableStream> {
+    const resolvedSessionEncryptionMechanism = resolveRequestedSessionEncryptionMechanism(
+      sessionEncryptionMechanism,
+      wrappingKeyAlgorithm
+    );
     const dpopKeys = await this.dpopKeys;
     if (!this.auth) {
       throw new ConfigurationError('AuthProvider or interceptors missing');
@@ -883,7 +889,7 @@ export class Client {
           noVerifyAssertions,
           range,
           segmentBatchSize,
-          wrappingKeyAlgorithm,
+          sessionEncryptionMechanism: resolvedSessionEncryptionMechanism,
           fulfillableObligations: fulfillableObligationFQNs,
         },
         overview

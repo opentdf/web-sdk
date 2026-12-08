@@ -19,6 +19,7 @@ import type { Scope } from '../../tdf3/src/client/builders.js';
 import { loadTDFStream } from '../../tdf3/src/tdf.js';
 import { concatUint8 } from '../../tdf3/src/utils/index.js';
 import { type Chunker, fromBuffer } from '../../src/seekable.js';
+import { OpenTDF } from '../../src/opentdf.js';
 import {
   ConfigurationError,
   InvalidFileError,
@@ -392,7 +393,7 @@ describe('encrypt decrypt test', function () {
     }
   });
 
-  it('supports explicit rsa:4096 rewrap session keys', async () => {
+  it('supports explicit rsa:4096 via sessionEncryptionMechanism and deprecated wrappingKeyAlgorithm', async () => {
     const client = new Client.Client({
       kasEndpoint: kasUrl,
       platformUrl: kasUrl,
@@ -413,22 +414,101 @@ describe('encrypt decrypt test', function () {
         },
       }),
     });
+    const tdfBytes = await encryptedStream.toBuffer();
 
     const fetchSpy = sinon.spy(globalThis, 'fetch');
     try {
       const decryptedStream = await client.decrypt({
-        wrappingKeyAlgorithm: 'rsa:4096',
-        source: { type: 'stream', location: encryptedStream.stream },
+        sessionEncryptionMechanism: 'rsa:4096',
+        source: { type: 'buffer', location: tdfBytes },
       });
       assert.equal(await decryptedStream.toString(), expectedVal);
+
+      const decryptedDeprecated = await client.decrypt({
+        wrappingKeyAlgorithm: 'rsa:4096',
+        source: { type: 'buffer', location: tdfBytes },
+      });
+      assert.equal(await decryptedDeprecated.toString(), expectedVal);
+
       const responses = await Promise.all(fetchSpy.returnValues);
       const rewrapAlgorithms = responses
         .filter((response) => new URL(response.url).pathname === '/kas.AccessService/Rewrap')
         .map((response) => response.headers.get('x-test-client-key-algorithm'));
-      assert.deepEqual(rewrapAlgorithms, ['rsa:4096']);
+      assert.deepEqual(rewrapAlgorithms, ['rsa:4096', 'rsa:4096']);
     } finally {
       fetchSpy.restore();
     }
+
+    const conflictErr = await rejection(
+      client.decrypt({
+        sessionEncryptionMechanism: 'mlkem:1024',
+        wrappingKeyAlgorithm: 'rsa:2048',
+        source: { type: 'buffer', location: tdfBytes },
+      })
+    );
+    assert.instanceOf(conflictErr, ConfigurationError);
+    assert.include(conflictErr.message, 'Conflicting session encryption mechanisms');
+
+    const unsupportedErr = await rejection(
+      client.decrypt({
+        sessionEncryptionMechanism: 'hpqt:xwing' as KasPublicKeyAlgorithm,
+        source: { type: 'buffer', location: tdfBytes },
+      })
+    );
+    assert.instanceOf(unsupportedErr, ConfigurationError);
+    assert.include(unsupportedErr.message, 'Unsupported session encryption mechanism');
+  });
+
+  it('threads sessionEncryptionMechanism, deprecated alias, overrides, and conflicts through OpenTDF.read', async () => {
+    const opentdf = new OpenTDF({
+      authProvider,
+      platformUrl: kasUrl,
+      dpopKeys: Mocks.entityKeyPair(),
+      defaultReadOptions: {
+        allowedKASEndpoints: [kasUrl],
+        wrappingKeyAlgorithm: 'rsa:2048',
+      },
+    });
+    const cipherStream = await opentdf.createTDF({
+      defaultKASEndpoint: kasUrl,
+      wrappingKeyAlgorithm: 'rsa:2048',
+      source: { type: 'buffer', location: new TextEncoder().encode(expectedVal) },
+    });
+    const tdfBytes = new Uint8Array(await new Response(cipherStream).arrayBuffer());
+
+    const fetchSpy = sinon.spy(globalThis, 'fetch');
+    try {
+      // Inherits deprecated defaultReadOptions.wrappingKeyAlgorithm
+      const defaultPlain = await opentdf.read({
+        source: { type: 'buffer', location: tdfBytes },
+      });
+      assert.equal(await new Response(defaultPlain).text(), expectedVal);
+
+      // Per-call sessionEncryptionMechanism overrides deprecated defaultReadOptions.wrappingKeyAlgorithm
+      const overridePlain = await opentdf.read({
+        source: { type: 'buffer', location: tdfBytes },
+        sessionEncryptionMechanism: 'rsa:4096',
+      });
+      assert.equal(await new Response(overridePlain).text(), expectedVal);
+
+      const responses = await Promise.all(fetchSpy.returnValues);
+      const rewrapAlgorithms = responses
+        .filter((response) => new URL(response.url).pathname === '/kas.AccessService/Rewrap')
+        .map((response) => response.headers.get('x-test-client-key-algorithm'));
+      assert.deepEqual(rewrapAlgorithms, ['rsa:2048', 'rsa:4096']);
+    } finally {
+      fetchSpy.restore();
+    }
+
+    const conflictErr = await rejection(
+      opentdf.read({
+        source: { type: 'buffer', location: tdfBytes },
+        sessionEncryptionMechanism: 'mlkem:1024',
+        wrappingKeyAlgorithm: 'rsa:2048',
+      })
+    );
+    assert.instanceOf(conflictErr, ConfigurationError);
+    assert.include(conflictErr.message, 'Conflicting session encryption mechanisms');
   });
 
   for (const [encapKeyType, rejectMode, expectedInitialAlg] of [
@@ -483,7 +563,7 @@ describe('encrypt decrypt test', function () {
     });
   }
 
-  it('does not fall back when wrappingKeyAlgorithm is explicitly set to ML-KEM', async () => {
+  it('does not fall back when sessionEncryptionMechanism is explicitly set to ML-KEM', async () => {
     const rejectingAuthProvider: AuthProvider = {
       updateClientPublicKey: async () => {},
       withCreds: (httpReq: HttpRequest) =>
@@ -517,7 +597,7 @@ describe('encrypt decrypt test', function () {
     try {
       const error = await rejection(
         client.decrypt({
-          wrappingKeyAlgorithm: 'mlkem:1024',
+          sessionEncryptionMechanism: 'mlkem:1024',
           source: { type: 'stream', location: encryptedStream.stream },
         })
       );
@@ -626,7 +706,7 @@ describe('encrypt decrypt test', function () {
 
     const explicitErr = await rejection(
       client.decrypt({
-        wrappingKeyAlgorithm: 'mlkem:1024',
+        sessionEncryptionMechanism: 'mlkem:1024',
         source: { type: 'buffer', location: tdfBytes },
       })
     );
@@ -753,7 +833,7 @@ describe('encrypt decrypt test', function () {
             location: encryptedStream.stream,
           },
           assertionVerificationKeys,
-          wrappingKeyAlgorithm: rewrapKeyType,
+          sessionEncryptionMechanism: rewrapKeyType,
         });
 
         const { value: decryptedText } = await decryptStream.stream.getReader().read();

@@ -29,6 +29,7 @@ import {
 } from '../../../tdf3/src/crypto/core/mlkem-asn1.js';
 import {
   isClientPublicKeyRejectionError,
+  resolveRequestedSessionEncryptionMechanism,
   resolveSessionKeyAlgorithm,
 } from '../../../tdf3/src/tdf.js';
 
@@ -98,6 +99,33 @@ describe('resolveSessionKeyAlgorithm', () => {
       expect(resolveSessionKeyAlgorithm({ ...kao, type })).to.equal('mlkem:1024');
     });
   }
+});
+
+describe('resolveRequestedSessionEncryptionMechanism', () => {
+  it('returns undefined when both options are omitted', () => {
+    expect(resolveRequestedSessionEncryptionMechanism(undefined, undefined)).to.be.undefined;
+  });
+
+  it('returns sessionEncryptionMechanism when set alone', () => {
+    expect(resolveRequestedSessionEncryptionMechanism('rsa:4096', undefined)).to.equal('rsa:4096');
+  });
+
+  it('returns deprecated wrappingKeyAlgorithm when set alone', () => {
+    expect(resolveRequestedSessionEncryptionMechanism(undefined, 'rsa:2048')).to.equal('rsa:2048');
+  });
+
+  it('accepts identical values on both options', () => {
+    expect(resolveRequestedSessionEncryptionMechanism('mlkem:768', 'mlkem:768')).to.equal(
+      'mlkem:768'
+    );
+  });
+
+  it('throws ConfigurationError when both options are set and differ', () => {
+    expect(() => resolveRequestedSessionEncryptionMechanism('mlkem:1024', 'rsa:2048')).to.throw(
+      ConfigurationError,
+      /Conflicting session encryption mechanisms/
+    );
+  });
 });
 
 describe('isClientPublicKeyRejectionError', () => {

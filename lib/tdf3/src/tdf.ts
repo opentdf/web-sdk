@@ -353,6 +353,17 @@ export type DecryptConfiguration = {
   concurrencyLimit?: number;
   segmentBatchSize?: number;
   maxConcurrentSegmentBatches?: number;
+  /**
+   * Session encryption mechanism to use for KAS rewrap responses. When omitted,
+   * each KAO uses its ML-KEM level for `mlkem-wrapped` or ML-KEM-1024 otherwise,
+   * falling back to RSA-4096 if the KAS rejects the ML-KEM `clientPublicKey`
+   * (or if the configured `CryptoService` does not support ML-KEM). Explicit
+   * values disable fallback.
+   */
+  sessionEncryptionMechanism?: KasPublicKeyAlgorithm;
+  /**
+   * @deprecated Use {@link sessionEncryptionMechanism} instead.
+   */
   wrappingKeyAlgorithm?: KasPublicKeyAlgorithm;
   /** Limits the output to a span of the plaintext. */
   range?: DecryptRange;
@@ -1117,6 +1128,27 @@ const DEFAULT_MLKEM_SESSION_KEY_ALGORITHM: KasPublicKeyAlgorithm = 'mlkem:1024';
 const FALLBACK_SESSION_KEY_ALGORITHM: KasPublicKeyAlgorithm = 'rsa:4096';
 
 /**
+ * Resolve an explicit session encryption mechanism from the canonical option and
+ * its deprecated `wrappingKeyAlgorithm` alias, throwing {@link ConfigurationError}
+ * when both are specified with conflicting values.
+ */
+export function resolveRequestedSessionEncryptionMechanism(
+  sessionEncryptionMechanism?: KasPublicKeyAlgorithm,
+  wrappingKeyAlgorithm?: KasPublicKeyAlgorithm
+): KasPublicKeyAlgorithm | undefined {
+  if (
+    sessionEncryptionMechanism !== undefined &&
+    wrappingKeyAlgorithm !== undefined &&
+    sessionEncryptionMechanism !== wrappingKeyAlgorithm
+  ) {
+    throw new ConfigurationError(
+      `Conflicting session encryption mechanisms: sessionEncryptionMechanism [${sessionEncryptionMechanism}] and deprecated wrappingKeyAlgorithm [${wrappingKeyAlgorithm}] differ`
+    );
+  }
+  return sessionEncryptionMechanism ?? wrappingKeyAlgorithm;
+}
+
+/**
  * Resolve the rewrap session algorithm for one KAO, preserving explicit caller choices.
  * Defaults to the KAO's ML-KEM level for `mlkem-wrapped`, and ML-KEM-1024 otherwise.
  */
@@ -1160,7 +1192,7 @@ async function unwrapKey({
   dpopKeys,
   concurrencyLimit,
   cryptoService,
-  wrappingKeyAlgorithm,
+  sessionEncryptionMechanism,
   fulfillableObligations,
 }: {
   manifest: Manifest;
@@ -1170,7 +1202,7 @@ async function unwrapKey({
   concurrencyLimit?: number;
   dpopKeys: KeyPair;
   cryptoService: CryptoService;
-  wrappingKeyAlgorithm?: KasPublicKeyAlgorithm;
+  sessionEncryptionMechanism?: KasPublicKeyAlgorithm;
   fulfillableObligations: string[];
 }) {
   if (!auth) {
@@ -1203,7 +1235,9 @@ async function unwrapKey({
       const level = mlKemAlgorithmToLevel(sessionKeyAlgorithm);
       ephemeralEncryptionKeys = await cryptoService.generateMlKemKeyPair(level);
     } else {
-      throw new ConfigurationError(`Unsupported wrapping key algorithm [${sessionKeyAlgorithm}]`);
+      throw new ConfigurationError(
+        `Unsupported session encryption mechanism [${sessionKeyAlgorithm}]`
+      );
     }
 
     // Export public key to PEM for protobuf request
@@ -1397,9 +1431,12 @@ async function unwrapKey({
   }
 
   async function tryKasRewrap(keySplitInfo: KeyAccessObject): Promise<RewrapResponseData> {
-    const sessionKeyAlgorithm = resolveSessionKeyAlgorithm(keySplitInfo, wrappingKeyAlgorithm);
+    const sessionKeyAlgorithm = resolveSessionKeyAlgorithm(
+      keySplitInfo,
+      sessionEncryptionMechanism
+    );
     const canFallbackToRsa =
-      wrappingKeyAlgorithm === undefined && isMlKemKeyAlgorithm(sessionKeyAlgorithm);
+      sessionEncryptionMechanism === undefined && isMlKemKeyAlgorithm(sessionKeyAlgorithm);
 
     if (
       canFallbackToRsa &&
@@ -1413,7 +1450,7 @@ async function unwrapKey({
     } catch (error) {
       if (canFallbackToRsa && isClientPublicKeyRejectionError(error)) {
         console.info(
-          `KAS rejected default ML-KEM session key (${sessionKeyAlgorithm}); falling back to ${FALLBACK_SESSION_KEY_ALGORITHM}`
+          `KAS rejected default ML-KEM session encryption mechanism (${sessionKeyAlgorithm}); falling back to ${FALLBACK_SESSION_KEY_ALGORITHM}`
         );
         return await executeKasRewrap(keySplitInfo, FALLBACK_SESSION_KEY_ALGORITHM);
       }
@@ -1815,6 +1852,11 @@ export async function decryptStreamFrom(
   } = cfg.range
     ? planPlaintextRange(allChunks, cfg.range, (size) => cipher.encryptedPayloadSize(size))
     : { chunks: allChunks, skip: 0, take: Infinity };
+  const sessionEncryptionMechanism = resolveRequestedSessionEncryptionMechanism(
+    cfg.sessionEncryptionMechanism,
+    cfg.wrappingKeyAlgorithm
+  );
+
   const { metadata, reconstructedKey, requiredObligations } = await unwrapKey({
     fulfillableObligations: cfg.fulfillableObligations,
     manifest,
@@ -1822,7 +1864,7 @@ export async function decryptStreamFrom(
     allowedKases: allowList,
     dpopKeys: cfg.dpopKeys,
     cryptoService: cfg.cryptoService,
-    wrappingKeyAlgorithm: cfg.wrappingKeyAlgorithm,
+    sessionEncryptionMechanism,
   });
   // async function unwrapKey(manifest: Manifest, allowedKases: string[], authProvider: AuthProvider | AppIdAuthProvider, publicKey: string, privateKey: string, entity: EntityObject) {
   const keyForDecryption = await cfg.keyMiddleware(reconstructedKey);
