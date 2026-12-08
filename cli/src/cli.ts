@@ -219,12 +219,16 @@ async function parseReadOptionsFor(source: Source, argv: Partial<mainArgs>): Pro
       argv.assertionVerificationKeys
     );
   }
-  const rewrapKeyType: string | undefined = argv.rewrapKeyType;
-  if (rewrapKeyType?.length) {
-    if (!isPublicKeyAlgorithm(rewrapKeyType)) {
-      throw new CLIError('CRITICAL', `Unsupported rewrap key algorithm: [${rewrapKeyType}]`);
+  const sessionEncryptionMechanism: string | undefined =
+    argv['session-encryption-mechanism'] ?? argv.rewrapKeyType;
+  if (sessionEncryptionMechanism?.length) {
+    if (!isPublicKeyAlgorithm(sessionEncryptionMechanism)) {
+      throw new CLIError(
+        'CRITICAL',
+        `Unsupported session encryption mechanism: [${sessionEncryptionMechanism}]`
+      );
     }
-    r.wrappingKeyAlgorithm = rewrapKeyType;
+    r.sessionEncryptionMechanism = sessionEncryptionMechanism;
   }
   if (argv.concurrencyLimit) {
     r.concurrencyLimit = argv.concurrencyLimit;
@@ -425,6 +429,11 @@ export const handleArgs = (args: string[]) => {
           const ll = argv.logLevel as string;
           log.level = ll.toUpperCase() as Level;
         }
+        if (argv.rewrapKeyType !== undefined) {
+          console.error(
+            'Warning: --rewrapKeyType / --rewrap-encapsulation-algorithm is deprecated; use --session-encryption-mechanism instead.'
+          );
+        }
       })
       .fail((msg, err, yargs) => {
         if (err instanceof CLIError) {
@@ -604,10 +613,17 @@ export const handleArgs = (args: string[]) => {
           coerce: lowercaseIntegrityAlgorithm,
           default: 'gmac',
         },
+        'session-encryption-mechanism': {
+          group: 'Decrypt Options:',
+          desc: 'Session encryption mechanism for KAS rewrap (defaults to SDK per-KAO ML-KEM with rsa:4096 fallback)',
+          type: 'string',
+          choices: PUBLIC_KEY_ALGORITHMS,
+        },
         rewrapKeyType: {
           alias: 'rewrap-encapsulation-algorithm',
           group: 'Decrypt Options:',
-          desc: 'Key type for rewrap (defaults to SDK per-KAO resolution)',
+          deprecated: 'Use --session-encryption-mechanism instead',
+          desc: 'Deprecated alias for --session-encryption-mechanism',
           type: 'string',
           choices: PUBLIC_KEY_ALGORITHMS,
         },
@@ -624,6 +640,22 @@ export const handleArgs = (args: string[]) => {
         },
       })
 
+      .conflicts('session-encryption-mechanism', 'rewrapKeyType')
+      .check((argv) => {
+        if (Array.isArray(argv['session-encryption-mechanism'])) {
+          throw new CLIError(
+            'CRITICAL',
+            'Conflicting flags: --session-encryption-mechanism may only be specified once'
+          );
+        }
+        if (Array.isArray(argv.rewrapKeyType)) {
+          throw new CLIError(
+            'CRITICAL',
+            'Conflicting flags: --rewrapKeyType / --rewrap-encapsulation-algorithm may only be specified once'
+          );
+        }
+        return true;
+      })
       .options({
         logLevel: {
           group: 'Verbosity:',
@@ -838,7 +870,7 @@ export const handleArgs = (args: string[]) => {
           // --rewrapKeyType has long accepted "mlkem:768" because it shares
           // PUBLIC_KEY_ALGORITHMS with the KAS-managed-key encap path, which
           // predates the rewrap session key actually decapsulating ML-KEM).
-          supportedFeatures: ['session-key-mlkem'],
+          supportedFeatures: ['session-key-mlkem', 'session-key-rsa4096'],
         })
       )
       .alias('version', 'V')

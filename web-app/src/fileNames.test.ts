@@ -194,6 +194,12 @@ describe('decryptedFileName', () => {
     );
   });
 
+  it('uses auto when the session encryption mechanism is omitted', () => {
+    expect(decryptedFileName('README.md-mlkem768.tdf', undefined)).toBe(
+      'README-mlkem768-rwk-p=auto.decrypted.md'
+    );
+  });
+
   // The reviewer's regression case: an EC or RSA kid in the name must not cost
   // the original extension. `README.md-r1.tdf` used to decrypt to
   // `README-rwk-p=mlkem768.decrypted.md-r1`.

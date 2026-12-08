@@ -258,7 +258,9 @@ function App() {
   const [inputSource, setInputSource] = useState<InputSource | undefined>();
   const [sinkType, setSinkType] = useState<SinkType>('file');
   const [encapAlgorithm, setEncapAlgorithm] = useState<KasPublicKeyAlgorithm>('ec:secp256r1');
-  const [rewrapAlgorithm, setRewrapAlgorithm] = useState<KasPublicKeyAlgorithm>('rsa:2048');
+  const [sessionEncryptionMechanism, setSessionEncryptionMechanism] = useState<
+    KasPublicKeyAlgorithm | undefined
+  >(undefined);
   const [kaoMetadata, setKaoMetadata] = useState<KaoMetadata[] | undefined>();
   // Kept out of downloadState because the progress transformers overwrite that
   // several times a second; a warning parked there would never be read.
@@ -541,7 +543,7 @@ function App() {
       console.error('decrypt while logged out doesnt work');
       return false;
     }
-    const dfn = decryptedFileName(fileNameFor(inputSource), rewrapAlgorithm);
+    const dfn = decryptedFileName(fileNameFor(inputSource), sessionEncryptionMechanism);
     console.log(`Decrypting ${JSON.stringify(inputSource)} to ${sinkType} ${dfn}`);
     // Drop anything left over from a previous encrypt or decrypt so the panel
     // always reflects the file we're reading now.
@@ -559,7 +561,7 @@ function App() {
       authProvider: oidcClient,
       defaultReadOptions: {
         allowedKASEndpoints: [config.kas],
-        wrappingKeyAlgorithm: rewrapAlgorithm,
+        ...(sessionEncryptionMechanism !== undefined && { sessionEncryptionMechanism }),
         ...decryptReadTuning,
       },
       dpopKeys: oidcClient.getSigningKey(),
@@ -814,16 +816,22 @@ function App() {
                 </button>
                 <fieldset className="options">
                   <legend>Options</legend>
-                  <label htmlFor="rewrapAlgorithm">Rewrap key algorithm</label>{' '}
+                  <label htmlFor="rewrapAlgorithm">Session encryption mechanism</label>{' '}
                   <select
                     id="rewrapAlgorithm"
-                    value={rewrapAlgorithm}
-                    onChange={(e) => setRewrapAlgorithm(e.target.value as KasPublicKeyAlgorithm)}
+                    value={sessionEncryptionMechanism ?? ''}
+                    onChange={(e) =>
+                      setSessionEncryptionMechanism(
+                        e.target.value ? (e.target.value as KasPublicKeyAlgorithm) : undefined
+                      )
+                    }
                   >
-                    <option value="ec:secp256r1">EC P-256</option>
-                    <option value="rsa:2048">RSA-2048</option>
-                    <option value="mlkem:768">ML-KEM-768</option>
+                    <option value="">Auto (ML-KEM)</option>
                     <option value="mlkem:1024">ML-KEM-1024</option>
+                    <option value="mlkem:768">ML-KEM-768</option>
+                    <option value="rsa:4096">RSA-4096</option>
+                    <option value="rsa:2048">RSA-2048</option>
+                    <option value="ec:secp256r1">EC P-256</option>
                   </select>
                 </fieldset>
               </div>
