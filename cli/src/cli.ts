@@ -615,7 +615,7 @@ export const handleArgs = (args: string[]) => {
         },
         'session-encryption-mechanism': {
           group: 'Decrypt Options:',
-          desc: 'Session encryption mechanism for KAS rewrap (defaults to SDK per-KAO ML-KEM with rsa:4096 fallback)',
+          desc: 'Session encryption mechanism for KAS rewrap (defaults to SDK mlkem:1024 with rsa:4096 fallback)',
           type: 'string',
           choices: PUBLIC_KEY_ALGORITHMS,
         },
@@ -870,7 +870,11 @@ export const handleArgs = (args: string[]) => {
           // --rewrapKeyType has long accepted "mlkem:768" because it shares
           // PUBLIC_KEY_ALGORITHMS with the KAS-managed-key encap path, which
           // predates the rewrap session key actually decapsulating ML-KEM).
-          supportedFeatures: ['session-key-mlkem', 'session-key-rsa4096'],
+          supportedFeatures: [
+            'session-key-mlkem',
+            'session-encryption-mechanism-default-mlkem',
+            'session-key-rsa4096',
+          ],
         })
       )
       .alias('version', 'V')

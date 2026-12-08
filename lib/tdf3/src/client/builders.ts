@@ -551,10 +551,9 @@ export type DecryptParams = {
   noVerifyAssertions?: boolean;
   /**
    * Session encryption mechanism to use for KAS rewrap responses. When omitted,
-   * each KAO uses its ML-KEM level for `mlkem-wrapped` or ML-KEM-1024 otherwise,
-   * falling back to RSA-4096 if the KAS rejects the ML-KEM `clientPublicKey`
-   * (or if the configured `CryptoService` does not support ML-KEM). Explicit
-   * values disable fallback.
+   * defaults to `mlkem:1024` across all KAO types, falling back once to `rsa:4096`
+   * if the KAS rejects the ML-KEM `clientPublicKey` (or if the configured
+   * `CryptoService` does not support ML-KEM). Explicit values disable fallback.
    */
   sessionEncryptionMechanism?: KasPublicKeyAlgorithm;
   /**
@@ -790,9 +789,9 @@ class DecryptParamsBuilder {
 
   /**
    * Set the session encryption mechanism to use for KAS rewrap responses. When
-   * omitted, each KAO uses its ML-KEM level for `mlkem-wrapped` or ML-KEM-1024
-   * otherwise, with automatic one-time fallback to `rsa:4096` on ML-KEM
-   * `clientPublicKey` rejection. Explicit values disable fallback.
+   * omitted, defaults to `mlkem:1024` across all KAO types with automatic
+   * one-time fallback to `rsa:4096` on ML-KEM `clientPublicKey` rejection.
+   * Explicit values disable fallback.
    */
   withSessionEncryptionMechanism(mechanism: KasPublicKeyAlgorithm): this {
     this._params.sessionEncryptionMechanism = mechanism;
