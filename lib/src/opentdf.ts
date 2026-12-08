@@ -30,6 +30,7 @@ import {
   assertKeyAccessObjects,
   decryptStreamFrom,
   loadTDFStream,
+  resolveRequestedSessionEncryptionMechanism,
   type InspectedTDFOverview,
   type IntegrityAlgorithm,
   type RootIntegrityAlgorithm,
@@ -196,10 +197,16 @@ export type ReadOptions = {
   maxConcurrentSegmentBatches?: number;
 
   /**
-   * Type of session key to use for wrapping responses. When omitted, each KAO uses
-   * its ML-KEM level for `mlkem-wrapped` or ML-KEM-1024 otherwise, falling back to
-   * RSA-4096 if the KAS rejects the ML-KEM `clientPublicKey` (or if the configured
-   * `CryptoService` does not support ML-KEM). Explicit values disable fallback.
+   * Session encryption mechanism to use for KAS rewrap responses. When omitted,
+   * each KAO uses its ML-KEM level for `mlkem-wrapped` or ML-KEM-1024 otherwise,
+   * falling back to RSA-4096 if the KAS rejects the ML-KEM `clientPublicKey`
+   * (or if the configured `CryptoService` does not support ML-KEM). Explicit
+   * values disable fallback.
+   */
+  sessionEncryptionMechanism?: KasPublicKeyAlgorithm;
+
+  /**
+   * @deprecated Use {@link sessionEncryptionMechanism} instead.
    */
   wrappingKeyAlgorithm?: KasPublicKeyAlgorithm;
 
@@ -456,8 +463,19 @@ export class OpenTDF {
 
   /** Opens a TDF file for inspection and decryption. */
   open(opts: ReadOptions): TDFReader {
-    opts = { ...this.defaultReadOptions, ...opts };
-    return new ZTDFReaderWrapper(this, opts);
+    const merged: ReadOptions = { ...this.defaultReadOptions, ...opts };
+    // A per-call canonical option overrides a legacy default (and vice versa)
+    // without triggering a false conflict, while passing both on the same object
+    // still reaches conflict validation in decrypt().
+    if (opts.sessionEncryptionMechanism !== undefined && opts.wrappingKeyAlgorithm === undefined) {
+      delete merged.wrappingKeyAlgorithm;
+    } else if (
+      opts.wrappingKeyAlgorithm !== undefined &&
+      opts.sessionEncryptionMechanism === undefined
+    ) {
+      delete merged.sessionEncryptionMechanism;
+    }
+    return new ZTDFReaderWrapper(this, merged);
   }
 
   /** Decrypts a TDF file. */
@@ -570,8 +588,14 @@ class ZTDFReader {
       noVerify: noVerifyAssertions,
       range,
       segmentBatchSize,
+      sessionEncryptionMechanism,
       wrappingKeyAlgorithm,
     } = this.opts;
+
+    const resolvedSessionEncryptionMechanism = resolveRequestedSessionEncryptionMechanism(
+      sessionEncryptionMechanism,
+      wrappingKeyAlgorithm
+    );
 
     if (!this.opts.ignoreAllowlist && !this.opts.allowedKASEndpoints && !this.opts.platformUrl) {
       throw new ConfigurationError('platformUrl is required when allowedKasEndpoints is empty');
@@ -623,7 +647,7 @@ class ZTDFReader {
         noVerifyAssertions,
         range,
         segmentBatchSize,
-        wrappingKeyAlgorithm,
+        sessionEncryptionMechanism: resolvedSessionEncryptionMechanism,
         fulfillableObligations: this.opts.fulfillableObligationFQNs || [],
       },
       overview
