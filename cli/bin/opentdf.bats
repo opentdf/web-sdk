@@ -105,17 +105,73 @@
 
 @test "version command" {
   run $BATS_TEST_DIRNAME/opentdf.mjs --version
+  [ "$status" -eq 0 ]
   echo "$output"
   [[ $output == *"@opentdf/sdk\":\""* ]]
   [[ $output == *"tdfSpecVersion\":\""* ]]
+  [[ $output == *"\"session-key-mlkem\""* ]]
+  [[ $output == *"\"session-key-rsa4096\""* ]]
 }
 
-@test "does not hardcode a default for --rewrapKeyType" {
+@test "does not hardcode a default for --session-encryption-mechanism" {
   run $BATS_TEST_DIRNAME/opentdf.mjs --help
   [ "$status" -eq 0 ]
-  block=$(printf '%s\n' "$output" | awk '/--rewrapKeyType/{flag=1} flag && /^ *--/ && !/--rewrap/{exit} flag{print}')
+  block=$(printf '%s\n' "$output" | awk '/--session-encryption-mechanism/{flag=1} flag && /^ *--/ && !/--session-encryption-mechanism/{exit} flag{print}')
   echo "$block"
-  [[ $block == *"--rewrapKeyType"* ]]
-  [[ $block == *"mlkem:1024"* ]]
+  [[ $block == *"--session-encryption-mechanism"* ]]
+  [[ $block == *"ML-KEM"* ]]
+  [[ $block == *"rsa:4096"* ]]
   [[ $block != *"[default:"* ]]
+}
+
+@test "deprecated --rewrapKeyType emits deprecation warning on stderr" {
+  stderr_file="$BATS_TEST_TMPDIR/stderr.txt"
+  stdout_file="$BATS_TEST_TMPDIR/stdout.txt"
+  run bash -c '"$1" --kasEndpoint "https://example.com" --oidcEndpoint "http://invalid" --concurrencyLimit 1 --auth "b:c" --rewrapKeyType rsa:4096 decrypt noone >"$2" 2>"$3"' _ "$BATS_TEST_DIRNAME/opentdf.mjs" "$stdout_file" "$stderr_file"
+  [ "$status" -eq 1 ]
+  stderr_output=$(cat "$stderr_file")
+  stdout_output=$(cat "$stdout_file")
+  echo "stderr: $stderr_output"
+  [[ $stderr_output == *"deprecated"* ]]
+  [[ $stderr_output == *"--session-encryption-mechanism"* ]]
+  [[ $stderr_output == *"File is not accessible [noone]"* ]]
+  [[ -z "$stdout_output" ]]
+}
+
+@test "deprecated --rewrap-encapsulation-algorithm emits deprecation warning on stderr" {
+  stderr_file="$BATS_TEST_TMPDIR/stderr.txt"
+  stdout_file="$BATS_TEST_TMPDIR/stdout.txt"
+  run bash -c '"$1" --kasEndpoint "https://example.com" --oidcEndpoint "http://invalid" --concurrencyLimit 1 --auth "b:c" --rewrap-encapsulation-algorithm rsa:4096 decrypt noone >"$2" 2>"$3"' _ "$BATS_TEST_DIRNAME/opentdf.mjs" "$stdout_file" "$stderr_file"
+  [ "$status" -eq 1 ]
+  stderr_output=$(cat "$stderr_file")
+  stdout_output=$(cat "$stdout_file")
+  echo "stderr: $stderr_output"
+  [[ $stderr_output == *"deprecated"* ]]
+  [[ $stderr_output == *"--session-encryption-mechanism"* ]]
+  [[ $stderr_output == *"File is not accessible [noone]"* ]]
+  [[ -z "$stdout_output" ]]
+}
+
+@test "rejects conflicting --session-encryption-mechanism and --rewrapKeyType" {
+  run $BATS_TEST_DIRNAME/opentdf.mjs --session-encryption-mechanism mlkem:1024 --rewrapKeyType rsa:2048 decrypt noone
+  [ "$status" -eq 1 ]
+  echo "$output"
+  [[ $output == *"mutually exclusive"* ]]
+  [[ $output != *"noone"* ]]
+}
+
+@test "rejects conflicting --session-encryption-mechanism and --rewrap-encapsulation-algorithm" {
+  run $BATS_TEST_DIRNAME/opentdf.mjs --session-encryption-mechanism mlkem:1024 --rewrap-encapsulation-algorithm rsa:2048 decrypt noone
+  [ "$status" -eq 1 ]
+  echo "$output"
+  [[ $output == *"mutually exclusive"* ]]
+  [[ $output != *"noone"* ]]
+}
+
+@test "rejects conflicting --rewrapKeyType and --rewrap-encapsulation-algorithm" {
+  run $BATS_TEST_DIRNAME/opentdf.mjs --rewrapKeyType rsa:2048 --rewrap-encapsulation-algorithm rsa:4096 decrypt noone
+  [ "$status" -eq 1 ]
+  echo "$output"
+  [[ $output == *"Conflicting flags"* ]]
+  [[ $output != *"noone"* ]]
 }

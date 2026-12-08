@@ -110,9 +110,9 @@ export function parseEncryptedFileName(
  */
 export function decryptedFileName(
   encryptedFileName: string,
-  rewrapAlgorithm: KasPublicKeyAlgorithm
+  rewrapAlgorithm?: KasPublicKeyAlgorithm
 ): string {
-  const rewrapQualifier = `-rwk-p=${algorithmSlug(rewrapAlgorithm)}`;
+  const rewrapQualifier = `-rwk-p=${rewrapAlgorithm ? algorithmSlug(rewrapAlgorithm) : 'auto'}`;
   const parts = parseEncryptedFileName(encryptedFileName);
   if (!parts) {
     return `${encryptedFileName}${rewrapQualifier}.decrypted`;
