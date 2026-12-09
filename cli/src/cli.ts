@@ -219,11 +219,12 @@ async function parseReadOptionsFor(source: Source, argv: Partial<mainArgs>): Pro
       argv.assertionVerificationKeys
     );
   }
-  if (argv.rewrapKeyType?.length) {
-    if (!isPublicKeyAlgorithm(argv.rewrapKeyType)) {
-      throw new CLIError('CRITICAL', `Unsupported rewrap key algorithm: [${argv.rewrapKeyType}]`);
+  const rewrapKeyType: string | undefined = argv.rewrapKeyType;
+  if (rewrapKeyType?.length) {
+    if (!isPublicKeyAlgorithm(rewrapKeyType)) {
+      throw new CLIError('CRITICAL', `Unsupported rewrap key algorithm: [${rewrapKeyType}]`);
     }
-    r.wrappingKeyAlgorithm = argv.rewrapKeyType;
+    r.wrappingKeyAlgorithm = rewrapKeyType;
   }
   if (argv.concurrencyLimit) {
     r.concurrencyLimit = argv.concurrencyLimit;
@@ -606,10 +607,9 @@ export const handleArgs = (args: string[]) => {
         rewrapKeyType: {
           alias: 'rewrap-encapsulation-algorithm',
           group: 'Decrypt Options:',
-          desc: 'Key type for rewrap',
+          desc: 'Key type for rewrap (defaults to SDK per-KAO resolution)',
           type: 'string',
           choices: PUBLIC_KEY_ALGORITHMS,
-          default: 'rsa:2048',
         },
         userId: {
           group: 'Encrypt Options:',
