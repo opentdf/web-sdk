@@ -2,7 +2,11 @@ import { assert, expect } from 'chai';
 import sinon from 'sinon';
 import { Client as TDF } from '../../tdf3/src/index.js';
 import { DecoratedReadableStream } from '../../tdf3/src/client/DecoratedReadableStream.js';
-import { algorithmEnumValueToString, findEntryInCache } from '../../tdf3/src/client/index.js';
+import {
+  algorithmEnumValueToString,
+  effectiveByteLimit,
+  findEntryInCache,
+} from '../../tdf3/src/client/index.js';
 import { getMocks } from '../mocks/index.js';
 import type { Value } from '../../src/platform/policy/objects_pb.js';
 import { Algorithm } from '../../src/platform/policy/objects_pb.js';
@@ -31,6 +35,15 @@ describe('client wrapper tests', function () {
   it('encrypt params sane', function () {
     const paramsBuilder = new TDF.EncryptParamsBuilder();
     assert.ok(!paramsBuilder.getStreamSource());
+  });
+
+  it('does not clamp byte limits above 64 GB', function () {
+    const oneHundredGiB = 100 * 2 ** 30;
+
+    expect(effectiveByteLimit(oneHundredGiB)).to.equal(oneHundredGiB);
+    expect(effectiveByteLimit()).to.equal(Number.MAX_SAFE_INTEGER);
+    expect(effectiveByteLimit(0)).to.equal(Number.MAX_SAFE_INTEGER);
+    expect(effectiveByteLimit(Number.MAX_VALUE)).to.equal(Number.MAX_SAFE_INTEGER);
   });
 
   it('encrypt params null string source', function () {
