@@ -62,7 +62,12 @@ import { type Chunker, fromBuffer, fromSource } from '../../../src/seekable.js';
 import { Algorithm, type SimpleKasKey } from '../../../src/platform/policy/objects_pb.js';
 import { effectiveKasKeys } from '../../../src/policy/kas-keys.js';
 
-const GLOBAL_BYTE_LIMIT = 64 * 1000 * 1000 * 1000; // 64 GB, see WS-9363.
+/** Resolve the optional caller guard without imposing an SDK-specific size ceiling. */
+export function effectiveByteLimit(byteLimit?: number): number {
+  return byteLimit === undefined || byteLimit <= 0 || byteLimit > Number.MAX_SAFE_INTEGER
+    ? Number.MAX_SAFE_INTEGER
+    : byteLimit;
+}
 
 // No default config for now. Delegate to Virtru wrapper for endpoints.
 const defaultClientConfig = { oidcOrigin: '', cryptoService: defaultCryptoService };
@@ -730,11 +735,7 @@ export class Client {
 
     // TODO: Refactor underlying builder to remove some of this unnecessary config.
 
-    const maxByteLimit = GLOBAL_BYTE_LIMIT;
-    const byteLimit =
-      opts.byteLimit === undefined || opts.byteLimit <= 0 || opts.byteLimit > maxByteLimit
-        ? maxByteLimit
-        : opts.byteLimit;
+    const byteLimit = effectiveByteLimit(opts.byteLimit);
     const encryptionInformation = new SplitKey(new AesGcmCipher(this.cryptoService));
     if (splitPlan.length === 0) {
       const kasPublicKeyInfo = await this._doFetchKasKeyWithCache(
