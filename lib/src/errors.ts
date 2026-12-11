@@ -71,6 +71,30 @@ export class DecryptRangeError extends ConfigurationError {
  */
 export class InvalidFileError extends TdfError {
   override name = 'InvalidFileError';
+  /**
+   * Raw KAS bad-request reason when constructed from a 400 / InvalidArgument rewrap response,
+   * kept separate from the formatted message (which includes the KAS URL).
+   */
+  readonly rewrapReason?: string;
+
+  constructor(message?: string, cause?: Error, rewrapReason?: string) {
+    super(message, cause);
+    if (rewrapReason !== undefined) {
+      this.rewrapReason = rewrapReason;
+    }
+  }
+}
+
+/**
+ * Constructs an {@link InvalidFileError} for a 400 / InvalidArgument KAS rewrap response,
+ * preserving the raw server `reason` separately from the formatted URL message.
+ */
+export function createRewrapBadRequestError(url: string, reason: string): InvalidFileError {
+  return new InvalidFileError(
+    `400 for [${url}]: rewrap bad request [${reason}]`,
+    undefined,
+    reason
+  );
 }
 
 /**

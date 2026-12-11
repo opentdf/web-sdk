@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { ml_kem768, ml_kem1024 } from '@noble/post-quantum/ml-kem.js';
 
 import { base64 } from '../src/encodings/index.js';
+import { keyAlgorithmToPublicKeyAlgorithm } from '../src/access.js';
 import { encryptWithPublicKey } from '../tdf3/src/crypto/index.js';
 import { getMocks } from './mocks/index.js';
 import { keyAgreement, pemPublicToCrypto } from '../src/crypto/index.js';
@@ -134,6 +135,8 @@ const kasHandler = async (req: IncomingMessage, res: ServerResponse) => {
       'x-test-response',
       'x-test-response-message',
       'x-test-required-obligations',
+      'x-test-reject-mlkem-client-key',
+      'x-test-connect-invalid-argument',
       'roundtrip-test-response',
       'connect-protocol-version',
       'connect-streaming-protocol-version',
@@ -320,13 +323,44 @@ const kasHandler = async (req: IncomingMessage, res: ServerResponse) => {
           res.end('{"error": "Invalid client public key"}');
           return;
         }
-        clientKeyAlgorithm = clientPublicKey.algorithm.name;
+        clientKeyAlgorithm = keyAlgorithmToPublicKeyAlgorithm(clientPublicKey);
       }
       const isMLKEMClient = clientMlKemLevel !== undefined;
 
       // Expose the received session-key algorithm for Node and browser assertions.
       res.setHeader('Access-Control-Expose-Headers', 'x-test-client-key-algorithm');
       res.setHeader('x-test-client-key-algorithm', clientKeyAlgorithm);
+
+      // Simulate Connect InvalidArgument errors (platform KAS 400 responses).
+      const connectInvalidArg = req.headers['x-test-connect-invalid-argument'];
+      if (typeof connectInvalidArg === 'string' && connectInvalidArg.length > 0) {
+        res.statusCode = 400;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            code: 'invalid_argument',
+            message: connectInvalidArg,
+          })
+        );
+        return;
+      }
+
+      const rejectMlkemMode = req.headers['x-test-reject-mlkem-client-key'];
+      if (isMLKEMClient && typeof rejectMlkemMode === 'string') {
+        const message =
+          rejectMlkemMode === 'unsupported-type'
+            ? 'clientPublicKey unsupported type'
+            : 'clientPublicKey parse failure';
+        res.statusCode = 400;
+        res.setHeader('Content-Type', 'application/json');
+        res.end(
+          JSON.stringify({
+            code: 'invalid_argument',
+            message,
+          })
+        );
+        return;
+      }
 
       const keyAccessObject = rewrap.requests?.[0]?.keyAccessObjects?.[0]?.keyAccessObject;
       const kaoheader = keyAccessObject?.header;
