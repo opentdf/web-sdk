@@ -323,17 +323,17 @@ async function tryRpcThenRest<T>(
     return await rpcCall();
   } catch (rpcError) {
     if (isDefinitiveKasError(rpcError)) {
-      console.info('rpc request failed definitively, skipping REST fallback:', errBrief(rpcError));
+      console.warn('rpc request failed definitively, skipping REST fallback:', errBrief(rpcError));
       throw rpcError;
     }
-    console.info('rpc request error, trying REST fallback:', errBrief(rpcError));
+    console.warn('rpc request error, trying REST fallback:', errBrief(rpcError));
     try {
       return await restCall();
     } catch (restError) {
       if (isDefinitiveKasError(restError)) {
         throw restError;
       }
-      console.info('REST fallback also failed:', errBrief(restError));
+      console.warn('REST fallback also failed:', errBrief(restError));
       throw rpcError;
     }
   }

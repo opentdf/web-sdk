@@ -1143,6 +1143,20 @@ export function resolveSessionKeyAlgorithm(
   }
 }
 
+const REWRAP_BAD_REQUEST_PREFIX = '400 for [';
+const REWRAP_BAD_REQUEST_MARKER = ']: rewrap bad request [';
+
+function extractRewrapBadRequestReason(message: string): string | undefined {
+  if (!message.startsWith(REWRAP_BAD_REQUEST_PREFIX) || !message.endsWith(']')) {
+    return undefined;
+  }
+  const markerIndex = message.indexOf(REWRAP_BAD_REQUEST_MARKER, REWRAP_BAD_REQUEST_PREFIX.length);
+  if (markerIndex === -1) {
+    return undefined;
+  }
+  return message.slice(markerIndex + REWRAP_BAD_REQUEST_MARKER.length, -1);
+}
+
 /**
  * Returns true when a KAS rejected the rewrap request's `clientPublicKey` with a
  * 400 InvalidArgument error (e.g. an older KAS that cannot parse ML-KEM SPKIs, or
@@ -1150,7 +1164,11 @@ export function resolveSessionKeyAlgorithm(
  * downgrading on auth, authorization, service, or tamper/policy errors.
  */
 export function isClientPublicKeyRejectionError(error: unknown): boolean {
-  return error instanceof InvalidFileError && /client\s*public\s*key/i.test(error.message);
+  if (!(error instanceof InvalidFileError) || error.constructor !== InvalidFileError) {
+    return false;
+  }
+  const reason = extractRewrapBadRequestReason(error.message);
+  return reason !== undefined && /client\s*public\s*key/i.test(reason);
 }
 
 async function unwrapKey({
@@ -1412,7 +1430,7 @@ async function unwrapKey({
       return await executeKasRewrap(keySplitInfo, sessionKeyAlgorithm);
     } catch (error) {
       if (canFallbackToRsa && isClientPublicKeyRejectionError(error)) {
-        console.info(
+        console.warn(
           `KAS rejected default ML-KEM session key (${sessionKeyAlgorithm}); falling back to ${FALLBACK_SESSION_KEY_ALGORITHM}`
         );
         return await executeKasRewrap(keySplitInfo, FALLBACK_SESSION_KEY_ALGORITHM);

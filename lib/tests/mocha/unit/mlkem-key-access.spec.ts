@@ -6,11 +6,14 @@ import type { Policy } from '../../../tdf3/src/models/policy.js';
 import { base64 } from '../../../src/encodings/index.js';
 import {
   ConfigurationError,
+  DecryptError,
+  IntegrityError,
   InvalidFileError,
   NetworkError,
   PermissionDeniedError,
   ServiceError,
   UnauthenticatedError,
+  UnsafeUrlError,
 } from '../../../src/errors.js';
 import type { CryptoService, PublicKey } from '../../../tdf3/src/crypto/declarations.js';
 import {
@@ -105,6 +108,7 @@ describe('isClientPublicKeyRejectionError', () => {
     '400 for [https://kas.example]: rewrap bad request [[invalid_argument] clientPublicKey parse failure]',
     '400 for [https://kas.example]: rewrap bad request [[invalid_argument] clientPublicKey unsupported type]',
     '400 for [https://kas.example]: rewrap bad request [{"error": "Invalid client public key"}]',
+    '400 for [https://[::1]:8443/kas]: rewrap bad request [[invalid_argument] clientPublicKey parse failure]',
   ]) {
     it(`matches InvalidFileError: ${message}`, () => {
       expect(isClientPublicKeyRejectionError(new InvalidFileError(message))).to.be.true;
@@ -115,6 +119,39 @@ describe('isClientPublicKeyRejectionError', () => {
     [
       'generic bad request (tamper/policy)',
       new InvalidFileError('400 for [https://kas.example]: rewrap bad request [bad request]'),
+    ],
+    [
+      'KAS URL containing clientPublicKey with generic bad request',
+      new InvalidFileError(
+        '400 for [https://clientpublickey.example/kas]: rewrap bad request [[invalid_argument] bad request]'
+      ),
+    ],
+    [
+      'InvalidFileError without rewrap bad request wrapper',
+      new InvalidFileError('clientPublicKey parse failure'),
+    ],
+    [
+      'InvalidFileError missing rewrap bad request marker',
+      new InvalidFileError('400 for [https://kas.example]: clientPublicKey parse failure]'),
+    ],
+    [
+      'DecryptError subclass',
+      new DecryptError(
+        '400 for [https://kas.example]: rewrap bad request [[invalid_argument] clientPublicKey parse failure]'
+      ),
+    ],
+    [
+      'IntegrityError subclass',
+      new IntegrityError(
+        '400 for [https://kas.example]: rewrap bad request [[invalid_argument] clientPublicKey parse failure]'
+      ),
+    ],
+    [
+      'UnsafeUrlError subclass',
+      new UnsafeUrlError(
+        '400 for [https://kas.example]: rewrap bad request [[invalid_argument] clientPublicKey parse failure]',
+        'https://kas.example'
+      ),
     ],
     [
       'unsupported key type',
