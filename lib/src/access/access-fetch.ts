@@ -3,7 +3,7 @@ import { OriginAllowList } from '../access.js';
 import { type AuthProvider } from '../auth/auth.js';
 import {
   ConfigurationError,
-  InvalidFileError,
+  createRewrapBadRequestError,
   NetworkError,
   PermissionDeniedError,
   ServiceError,
@@ -69,9 +69,7 @@ export async function fetchWrappedKey(
   if (!response.ok) {
     switch (response.status) {
       case 400:
-        throw new InvalidFileError(
-          `400 for [${req.url}]: rewrap bad request [${await response.text()}]`
-        );
+        throw createRewrapBadRequestError(req.url, await response.text());
       case 401:
         throw new UnauthenticatedError(`401 for [${req.url}]; rewrap auth failure`);
       case 403:

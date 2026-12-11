@@ -639,13 +639,24 @@ describe('encrypt decrypt test', function () {
         fetchSpy.restore();
       }
 
-      const explicitErr = await rejection(
-        client.decrypt({
-          wrappingKeyAlgorithm: 'mlkem:1024',
-          source: { type: 'buffer', location: tdfBytes },
-        })
-      );
-      assert.instanceOf(explicitErr, ConfigurationError);
+      const explicitFetchSpy = sinon.spy(globalThis, 'fetch');
+      try {
+        const explicitErr = await rejection(
+          client.decrypt({
+            wrappingKeyAlgorithm: 'mlkem:1024',
+            source: { type: 'buffer', location: tdfBytes },
+          })
+        );
+        assert.instanceOf(explicitErr, ConfigurationError);
+        const rewrapCalls = explicitFetchSpy.getCalls().filter((call) => {
+          const input = call.args[0];
+          const url = input instanceof Request ? input.url : String(input);
+          return /rewrap/i.test(url);
+        });
+        assert.isEmpty(rewrapCalls, 'must fail fast before sending a KAS rewrap request');
+      } finally {
+        explicitFetchSpy.restore();
+      }
     });
   }
 

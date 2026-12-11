@@ -1143,20 +1143,6 @@ export function resolveSessionKeyAlgorithm(
   }
 }
 
-const REWRAP_BAD_REQUEST_PREFIX = '400 for [';
-const REWRAP_BAD_REQUEST_MARKER = ']: rewrap bad request [';
-
-function extractRewrapBadRequestReason(message: string): string | undefined {
-  if (!message.startsWith(REWRAP_BAD_REQUEST_PREFIX) || !message.endsWith(']')) {
-    return undefined;
-  }
-  const markerIndex = message.indexOf(REWRAP_BAD_REQUEST_MARKER, REWRAP_BAD_REQUEST_PREFIX.length);
-  if (markerIndex === -1) {
-    return undefined;
-  }
-  return message.slice(markerIndex + REWRAP_BAD_REQUEST_MARKER.length, -1);
-}
-
 /**
  * Returns true when a KAS rejected the rewrap request's `clientPublicKey` with a
  * 400 InvalidArgument error (e.g. an older KAS that cannot parse ML-KEM SPKIs, or
@@ -1167,8 +1153,9 @@ export function isClientPublicKeyRejectionError(error: unknown): boolean {
   if (!(error instanceof InvalidFileError) || error.constructor !== InvalidFileError) {
     return false;
   }
-  const reason = extractRewrapBadRequestReason(error.message);
-  return reason !== undefined && /client\s*public\s*key/i.test(reason);
+  return (
+    typeof error.rewrapReason === 'string' && /client\s*public\s*key/i.test(error.rewrapReason)
+  );
 }
 
 async function unwrapKey({
@@ -1204,6 +1191,12 @@ async function unwrapKey({
   ): Promise<RewrapResponseData> {
     const url = `${keySplitInfo.url}/v2/rewrap`;
     let ephemeralEncryptionKeys: KeyPair;
+    let mlKemSession:
+      | {
+          level: ReturnType<typeof mlKemAlgorithmToLevel>;
+          decapsulate: NonNullable<CryptoService['mlKemDecapsulate']>;
+        }
+      | undefined;
     if (sessionKeyAlgorithm === 'ec:secp256r1') {
       // Generate EC key pair via CryptoService (returns opaque keys)
       ephemeralEncryptionKeys = await cryptoService.generateECKeyPair('P-256');
@@ -1218,7 +1211,14 @@ async function unwrapKey({
           'CryptoService does not support ML-KEM (generateMlKemKeyPair)'
         );
       }
+      if (!cryptoService.mlKemDecapsulate) {
+        throw new ConfigurationError('CryptoService does not support ML-KEM (mlKemDecapsulate)');
+      }
       const level = mlKemAlgorithmToLevel(sessionKeyAlgorithm);
+      mlKemSession = {
+        level,
+        decapsulate: cryptoService.mlKemDecapsulate.bind(cryptoService),
+      };
       ephemeralEncryptionKeys = await cryptoService.generateMlKemKeyPair(level);
     } else {
       throw new ConfigurationError(`Unsupported wrapping key algorithm [${sessionKeyAlgorithm}]`);
@@ -1339,13 +1339,13 @@ async function unwrapKey({
           };
         }
 
-        if (isMlKemKeyAlgorithm(sessionKeyAlgorithm)) {
+        if (mlKemSession) {
           // The KAS rewrap response uses the platform's canonical ML-KEM
           // "direct key wrap" container:
           //   DER( kemEnvelope { [0] kemCiphertext, [1] encryptedDek } )
           // where encryptedDek = nonce(12) || aes_ct || tag(16) and the AES-256
           // key is the raw ML-KEM shared secret (no HKDF).
-          const level = mlKemAlgorithmToLevel(sessionKeyAlgorithm);
+          const { level, decapsulate } = mlKemSession;
           const { kemCiphertext, encryptedDek } = decodeKemEnvelopeDer(entityWrappedKey);
           const expectedCtLen = MLKEM_CT_SIZES[level];
           if (kemCiphertext.length !== expectedCtLen) {
@@ -1362,15 +1362,7 @@ async function unwrapKey({
           const iv = encryptedDek.slice(0, 12);
           const wrappedKey = encryptedDek.slice(12);
 
-          if (!cryptoService.mlKemDecapsulate) {
-            throw new ConfigurationError(
-              'CryptoService does not support ML-KEM (mlKemDecapsulate)'
-            );
-          }
-          const sharedSecret = await cryptoService.mlKemDecapsulate(
-            ephemeralEncryptionKeys.privateKey,
-            kemCiphertext
-          );
+          const sharedSecret = await decapsulate(ephemeralEncryptionKeys.privateKey, kemCiphertext);
 
           const decryptResult = await cryptoService.decrypt(
             Binary.fromArrayBuffer(toArrayBuffer(wrappedKey)),

@@ -1,11 +1,19 @@
 import { expect } from 'chai';
+import { Code, ConnectError } from '@connectrpc/connect';
+import sinon from 'sinon';
 
 import { MlKemWrapped, type KeyAccessObject } from '../../../tdf3/src/models/key-access.js';
-import { PUBLIC_KEY_ALGORITHMS } from '../../../src/access.js';
+import { fetchWrappedKey, PUBLIC_KEY_ALGORITHMS } from '../../../src/access.js';
+import {
+  handleRpcRewrapError,
+  handleRpcRewrapErrorString,
+} from '../../../src/access/access-rpc.js';
+import type { AuthProvider, HttpRequest } from '../../../src/auth/auth.js';
 import type { Policy } from '../../../tdf3/src/models/policy.js';
 import { base64 } from '../../../src/encodings/index.js';
 import {
   ConfigurationError,
+  createRewrapBadRequestError,
   DecryptError,
   IntegrityError,
   InvalidFileError,
@@ -104,36 +112,113 @@ describe('resolveSessionKeyAlgorithm', () => {
 });
 
 describe('isClientPublicKeyRejectionError', () => {
-  for (const message of [
-    '400 for [https://kas.example]: rewrap bad request [[invalid_argument] clientPublicKey parse failure]',
-    '400 for [https://kas.example]: rewrap bad request [[invalid_argument] clientPublicKey unsupported type]',
-    '400 for [https://kas.example]: rewrap bad request [{"error": "Invalid client public key"}]',
-    '400 for [https://[::1]:8443/kas]: rewrap bad request [[invalid_argument] clientPublicKey parse failure]',
-  ]) {
-    it(`matches InvalidFileError: ${message}`, () => {
-      expect(isClientPublicKeyRejectionError(new InvalidFileError(message))).to.be.true;
+  for (const [url, reason] of [
+    ['https://kas.example', '[invalid_argument] clientPublicKey parse failure'],
+    ['https://kas.example', '[invalid_argument] clientPublicKey unsupported type'],
+    ['https://kas.example', '{"error": "Invalid client public key"}'],
+    ['https://[::1]:8443/kas', '[invalid_argument] clientPublicKey parse failure'],
+  ] as const) {
+    it(`matches createRewrapBadRequestError(${url}, ${reason})`, () => {
+      expect(isClientPublicKeyRejectionError(createRewrapBadRequestError(url, reason))).to.be.true;
     });
   }
+
+  it('matches errors thrown by handleRpcRewrapError and handleRpcRewrapErrorString', () => {
+    let rpcErr: unknown;
+    try {
+      handleRpcRewrapError(
+        new ConnectError('clientPublicKey parse failure', Code.InvalidArgument),
+        'https://kas.example'
+      );
+    } catch (e) {
+      rpcErr = e;
+    }
+    expect(isClientPublicKeyRejectionError(rpcErr)).to.be.true;
+
+    let rpcStringErr: unknown;
+    try {
+      handleRpcRewrapErrorString(
+        'InvalidArgument: clientPublicKey unsupported type',
+        'https://kas.example'
+      );
+    } catch (e) {
+      rpcStringErr = e;
+    }
+    expect(isClientPublicKeyRejectionError(rpcStringErr)).to.be.true;
+  });
+
+  describe('end-to-end REST 400 path via fetchWrappedKey', () => {
+    const authProvider: AuthProvider = {
+      updateClientPublicKey: () => Promise.resolve(),
+      withCreds: (req: HttpRequest) => Promise.resolve(req),
+    };
+
+    afterEach(() => {
+      sinon.restore();
+    });
+
+    it('matches REST 400 clientPublicKey rejection when Connect-RPC is unavailable', async () => {
+      sinon.stub(console, 'warn');
+      sinon.stub(globalThis, 'fetch').callsFake((input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('/kas.AccessService/Rewrap')) {
+          return Promise.resolve(new Response('404 Not Found', { status: 404 }));
+        }
+        return Promise.resolve(
+          new Response('{"error": "Invalid client public key"}', { status: 400 })
+        );
+      });
+
+      let caught: unknown;
+      try {
+        await fetchWrappedKey('https://kas.example/kas/v2/rewrap', 'token', authProvider, []);
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).to.be.instanceOf(InvalidFileError);
+      expect(isClientPublicKeyRejectionError(caught)).to.be.true;
+    });
+
+    it('does not match non-clientPublicKey REST 400 responses', async () => {
+      sinon.stub(console, 'warn');
+      sinon.stub(globalThis, 'fetch').callsFake((input: RequestInfo | URL) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (url.includes('/kas.AccessService/Rewrap')) {
+          return Promise.resolve(new Response('404 Not Found', { status: 404 }));
+        }
+        return Promise.resolve(new Response('Invalid token format', { status: 400 }));
+      });
+
+      let caught: unknown;
+      try {
+        await fetchWrappedKey('https://kas.example/kas/v2/rewrap', 'token', authProvider, []);
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught).to.be.instanceOf(InvalidFileError);
+      expect(isClientPublicKeyRejectionError(caught)).to.be.false;
+    });
+  });
 
   for (const [label, error] of [
     [
       'generic bad request (tamper/policy)',
-      new InvalidFileError('400 for [https://kas.example]: rewrap bad request [bad request]'),
+      createRewrapBadRequestError('https://kas.example', 'bad request'),
     ],
     [
       'KAS URL containing clientPublicKey with generic bad request',
-      new InvalidFileError(
-        '400 for [https://clientpublickey.example/kas]: rewrap bad request [[invalid_argument] bad request]'
+      createRewrapBadRequestError(
+        'https://clientpublickey.example/kas',
+        '[invalid_argument] bad request'
       ),
     ],
     [
-      'InvalidFileError without rewrap bad request wrapper',
-      new InvalidFileError('clientPublicKey parse failure'),
+      'non-rewrap InvalidFileError without rewrapReason',
+      new InvalidFileError(
+        '400 for [https://kas.example]: rewrap bad request [[invalid_argument] clientPublicKey parse failure]'
+      ),
     ],
-    [
-      'InvalidFileError missing rewrap bad request marker',
-      new InvalidFileError('400 for [https://kas.example]: clientPublicKey parse failure]'),
-    ],
+    ['InvalidFileError with plain message', new InvalidFileError('clientPublicKey parse failure')],
     [
       'DecryptError subclass',
       new DecryptError(
@@ -155,15 +240,11 @@ describe('isClientPublicKeyRejectionError', () => {
     ],
     [
       'unsupported key type',
-      new InvalidFileError(
-        '400 for [https://kas.example]: rewrap bad request [unsupported key type]'
-      ),
+      createRewrapBadRequestError('https://kas.example', 'unsupported key type'),
     ],
     [
       'invalid ephemeral public key',
-      new InvalidFileError(
-        '400 for [https://kas.example]: rewrap bad request [invalid ephemeral public key]'
-      ),
+      createRewrapBadRequestError('https://kas.example', 'invalid ephemeral public key'),
     ],
     ['UnauthenticatedError', new UnauthenticatedError('401 clientPublicKey parse failure')],
     ['PermissionDeniedError', new PermissionDeniedError('403 clientPublicKey unsupported type')],
