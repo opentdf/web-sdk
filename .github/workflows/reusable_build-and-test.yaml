@@ -27,7 +27,7 @@ jobs:
       - name: Conventional Commits Check
         if: contains(fromJSON('["pull_request", "pull_request_target"]'), github.event_name)
         id: conventional-commits
-        uses: amannn/action-semantic-pull-request@48f256284bd46cdaab1048c3721360e808335d50 # v6.1.1
+        uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
@@ -124,7 +124,7 @@ jobs:
       - run: npm run lint
       - run: npm pack
       - name: Setup Bats and bats libs
-        uses: bats-core/bats-action@4.0.0
+        uses: bats-core/bats-action@4.1.0
       - run: bats bin/opentdf.bats
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 #v7.0.2
         with:
@@ -252,7 +252,7 @@ jobs:
           path: web-app/coverage/roundtrip/
       - name: SonarCloud Scan
         if: fromJSON(env.do_sonarscan)
-        uses: SonarSource/sonarqube-scan-action@4d1dc0c91ee400dcf8a6dddf2f705ac36542e304 #v8.4.0
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 #v8.5.1
         env:
           GITHUB_TOKEN: ${{ github.token }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
@@ -311,7 +311,7 @@ jobs:
           persist-credentials: false
           path: .github/workflows/roundtrip/platform
           repository: opentdf/platform
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e #v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 #v7.1.0
         with:
           go-version-file: .github/workflows/roundtrip/platform/service/go.mod
           check-latest: false
