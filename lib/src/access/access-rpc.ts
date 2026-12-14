@@ -177,6 +177,11 @@ function isBaseKey(baseKey?: unknown): baseKey is PlatformBaseKey {
   );
 }
 
+/**
+ * Fetch a KAS public key using the KAS `PublicKey` RPC.
+ * @deprecated Use the policy `GetKeyMappingsByFqns` RPC for attribute-mapped KAS keys,
+ * or the platform's `.well-known` `base_key` for the base public key.
+ */
 export async function fetchKasPubKey(
   kasEndpoint: string,
   algorithm?: KasPublicKeyAlgorithm

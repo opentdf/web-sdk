@@ -141,6 +141,11 @@ export async function fetchKeyAccessServers(
   return new OriginAllowList(serverUrls, false);
 }
 
+/**
+ * Fetch a KAS public key using the `/v2/kas_public_key` REST endpoint.
+ * @deprecated Use the policy `GetKeyMappingsByFqns` RPC for attribute-mapped KAS keys,
+ * or the platform's `.well-known` `base_key` for the base public key.
+ */
 export async function fetchKasPubKey(
   kasEndpoint: string,
   algorithm?: KasPublicKeyAlgorithm

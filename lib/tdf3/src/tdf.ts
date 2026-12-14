@@ -379,6 +379,8 @@ export type KasPublicKeyFormat = 'pkcs8' | 'jwks';
 /**
  * If we have KAS url but not public key we can fetch it from KAS, fetching
  * the value from `${kas}/kas_public_key`.
+ * @deprecated Use the policy `GetKeyMappingsByFqns` RPC for attribute-mapped KAS keys,
+ * or the platform's `.well-known` `base_key` for the base public key.
  */
 export async function fetchKasPublicKey(
   kas: string,

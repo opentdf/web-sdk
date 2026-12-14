@@ -195,6 +195,8 @@ export async function fetchKeyAccessServers(
 
 /**
  * Fetch the EC (secp256r1) public key for a KAS endpoint.
+ * @deprecated Use the policy `GetKeyMappingsByFqns` RPC for attribute-mapped KAS keys,
+ * or the platform's `.well-known` `base_key` for the base public key.
  * @param kasEndpoint The KAS endpoint URL.
  * @returns The public key information for the KAS endpoint.
  */
@@ -208,6 +210,8 @@ export async function fetchECKasPubKey(kasEndpoint: string): Promise<KasPublicKe
  * then it will try to fetch the public key using the RPC method,
  * and finally it will try to fetch the public key using the REST method.
  * If all attempts fail, it will return the error from RPC Public Key fetch.
+ * @deprecated Use the policy `GetKeyMappingsByFqns` RPC for attribute-mapped KAS keys,
+ * or the platform's `.well-known` `base_key` for the base public key.
  * @param kasEndpoint The KAS endpoint URL.
  * @param algorithm Optional algorithm to fetch the public key for.
  * @returns The public key information.
