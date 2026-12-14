@@ -353,12 +353,17 @@ jobs:
     uses: opentdf/tests/.github/workflows/xtest.yml@main
     with:
       focus-sdk: js
+      platform-ref: main latest lts
       # In the merge queue `github.ref` is refs/heads/gh-readonly-queue/main/pr-N-<sha>,
       # which xtest resolves down the plain-branch path and turns into a dist tag with
       # slashes still in it. Its SHA lookup has a merge-queue case that maps the same
       # commit to a flat `mq-main-N` tag, so hand it the head SHA instead of the ref.
-      js-ref: ${{ github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.ref }} main latest
-      platform-ref: main lts
+      # On post-merge pushes to main, main deduplicates with github.ref so we also
+      # include lts (4 JS builds, within setup-cli-tool's 4-slot cap) and latest
+      # peer SDKs.
+      js-ref: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main latest lts' || format('{0} main latest', github.event_name == 'merge_group' && github.event.merge_group.head_sha || github.ref) }}
+      otdfctl-ref: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main latest' || 'main' }}
+      java-ref: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main latest' || 'main' }}
 
   ci:
     needs:
