@@ -5,7 +5,7 @@ import { isPublicKeyAlgorithm, OriginAllowList } from '../access.js';
 import { type AuthConfig, resolveInterceptors } from '../auth/interceptors.js';
 import {
   ConfigurationError,
-  InvalidFileError,
+  createRewrapBadRequestError,
   NetworkError,
   PermissionDeniedError,
   ServiceError,
@@ -56,7 +56,7 @@ export function handleRpcRewrapError(e: unknown, platformUrl: string): never {
   if (e instanceof ConnectError) {
     switch (e.code) {
       case Code.InvalidArgument: // 400 Bad Request
-        throw new InvalidFileError(`400 for [${platformUrl}]: rewrap bad request [${e.message}]`);
+        throw createRewrapBadRequestError(platformUrl, e.message);
       case Code.PermissionDenied: // 403 Forbidden
         throw new PermissionDeniedError(
           `403 for [${platformUrl}]; rewrap permission denied: forbidden`
@@ -86,7 +86,7 @@ export function handleRpcRewrapErrorString(
 ): never {
   if (e.includes(Code[Code.InvalidArgument])) {
     // 400 Bad Request
-    throw new InvalidFileError(`400 for [${platformUrl}]: rewrap bad request [${e}]`);
+    throw createRewrapBadRequestError(platformUrl, e);
   }
   if (e.includes(Code[Code.PermissionDenied])) {
     if (requiredObligations && requiredObligations.length > 0) {

@@ -54,7 +54,7 @@ describe('access RPC/REST fallback', () => {
 
   beforeEach(() => {
     fetchStub = sinon.stub(globalThis, 'fetch');
-    sinon.stub(console, 'info');
+    sinon.stub(console, 'warn');
     sinon.stub(console, 'log');
   });
 

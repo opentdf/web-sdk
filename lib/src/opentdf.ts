@@ -197,8 +197,9 @@ export type ReadOptions = {
 
   /**
    * Type of session key to use for wrapping responses. When omitted, each KAO uses
-   * its ML-KEM level for `mlkem-wrapped`, or RSA-2048 otherwise. An unreadable or
-   * unrecognized ML-KEM envelope defaults to ML-KEM-1024.
+   * its ML-KEM level for `mlkem-wrapped` or ML-KEM-1024 otherwise, falling back to
+   * RSA-4096 if the KAS rejects the ML-KEM `clientPublicKey` (or if the configured
+   * `CryptoService` does not support ML-KEM). Explicit values disable fallback.
    */
   wrappingKeyAlgorithm?: KasPublicKeyAlgorithm;
 
