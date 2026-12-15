@@ -285,6 +285,8 @@ describe('rewrap error cases', function () {
 describe('encrypt decrypt test', function () {
   const expectedVal = 'hello world';
   const kasUrl = `http://localhost:3000`;
+  // RSA-4096 key generation can take several seconds on slower CI runners.
+  const rsaRewrapTimeoutMs = 15_000;
 
   for (const [encapKeyType, expectedSessionAlgorithm] of [
     ['mlkem:768', 'mlkem:768'],
@@ -429,7 +431,7 @@ describe('encrypt decrypt test', function () {
     } finally {
       fetchSpy.restore();
     }
-  });
+  }).timeout(rsaRewrapTimeoutMs);
 
   for (const [encapKeyType, rejectMode, expectedInitialAlg] of [
     ['mlkem:768', 'parse-failure', 'mlkem:768'],
@@ -489,7 +491,7 @@ describe('encrypt decrypt test', function () {
         logSpy.restore();
         warnStub.restore();
       }
-    });
+    }).timeout(rsaRewrapTimeoutMs);
   }
 
   it('does not fall back when wrappingKeyAlgorithm is explicitly set to ML-KEM', async () => {
@@ -657,7 +659,7 @@ describe('encrypt decrypt test', function () {
       } finally {
         explicitFetchSpy.restore();
       }
-    });
+    }).timeout(rsaRewrapTimeoutMs);
   }
 
   for (const encapKeyType of [
