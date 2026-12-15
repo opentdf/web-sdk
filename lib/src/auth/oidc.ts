@@ -138,6 +138,16 @@ export class AccessToken {
     this.signingKey = cfg.signingKey;
   }
 
+  /** Validate at request time so callers can bind a key after construction. */
+  private requireSigningKey(): KeyPair {
+    if (!this.signingKey) {
+      throw new ConfigurationError(
+        'Client public key was not set via `updateClientPublicKey` or passed in via constructor; required when DPoP is enabled'
+      );
+    }
+    return this.signingKey;
+  }
+
   /**
    * https://connect2id.com/products/server/docs/api/userinfo
    * @param accessToken the current access_token or code
@@ -148,13 +158,9 @@ export class AccessToken {
       ...this.extraHeaders,
       Authorization: `Bearer ${accessToken}`,
     } as Record<string, string>;
-    if (this.config.dpopEnabled && this.signingKey) {
-      headers.DPoP = await dpopFn(
-        this.signingKey,
-        this.cryptoService,
-        this.userInfoEndpoint,
-        'POST'
-      );
+    const signingKey = this.config.dpopEnabled ? this.requireSigningKey() : undefined;
+    if (signingKey) {
+      headers.DPoP = await dpopFn(signingKey, this.cryptoService, this.userInfoEndpoint, 'POST');
     }
     const response = await (this.request || fetch)(this.userInfoEndpoint, {
       headers,
@@ -174,17 +180,14 @@ export class AccessToken {
       'Content-Type': 'application/x-www-form-urlencoded',
       Accept: 'application/json',
     };
-    // add DPoP headers if configured
-    if (this.config.dpopEnabled) {
-      if (!this.signingKey) {
-        throw new ConfigurationError('No signature configured');
-      }
+    const signingKey = this.config.dpopEnabled ? this.requireSigningKey() : undefined;
+    if (signingKey) {
       // Export opaque public key to PEM format for header
-      const publicKeyPem = await this.cryptoService.exportPublicKeyPem(this.signingKey.publicKey);
+      const publicKeyPem = await this.cryptoService.exportPublicKeyPem(signingKey.publicKey);
       // TODO: Rename to X-OpenTDF-PubKey; requires coordinated change with
       // platform Keycloak mapper (lib/fixtures/keycloak.go `client.publickey`).
       headers['X-VirtruPubKey'] = base64.encode(publicKeyPem);
-      headers.DPoP = await dpopFn(this.signingKey, this.cryptoService, url, 'POST');
+      headers.DPoP = await dpopFn(signingKey, this.cryptoService, url, 'POST');
     }
     return (this.request || fetch)(url, {
       method: 'POST',
@@ -326,15 +329,11 @@ export class AccessToken {
   }
 
   async withCreds(httpReq: HttpRequest): Promise<HttpRequest> {
-    if (this.config.dpopEnabled && !this.signingKey) {
-      throw new ConfigurationError(
-        'Client public key was not set via `updateClientPublicKey` or passed in via constructor; required when DPoP is enabled'
-      );
-    }
+    const signingKey = this.config.dpopEnabled ? this.requireSigningKey() : undefined;
     const accessToken = await this.get();
-    if (this.config.dpopEnabled && this.signingKey) {
+    if (signingKey) {
       const dpopToken = await dpopFn(
-        this.signingKey,
+        signingKey,
         this.cryptoService,
         httpReq.url,
         httpReq.method,
