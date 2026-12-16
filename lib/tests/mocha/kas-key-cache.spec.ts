@@ -8,7 +8,6 @@ import { EncryptParamsBuilder } from '../../tdf3/src/client/builders.js';
 import type { KasPublicKeyInfo } from '../../src/access.js';
 import { valClassA, valueFor } from '../web/policy/mock-attrs.js';
 import type { Value } from '../../src/platform/policy/objects_pb.js';
-import { SourceType } from '../../src/platform/policy/objects_pb.js';
 
 const Mocks = getMocks();
 const kasUrl = 'http://localhost:3000/kas';
@@ -69,20 +68,14 @@ describe('Client Caching Behavior', () => {
       const cacheSpy = sinon.spy(client, '_doFetchKasKeyWithCache');
 
       await client.encrypt(
-        new EncryptParamsBuilder()
-          .withStringSource('some data to encrypt')
-          .withAutoconfigure()
-          .build()
+        new EncryptParamsBuilder().withStringSource('some data to encrypt').build()
       );
 
       expect(Object.keys(client.kasKeyInfoCache)).to.have.lengthOf(1);
       const initialFetchCount = fetchStub.callCount;
 
       await client.encrypt(
-        new EncryptParamsBuilder()
-          .withStringSource('some other data to encrypt')
-          .withAutoconfigure()
-          .build()
+        new EncryptParamsBuilder().withStringSource('some other data to encrypt').build()
       );
 
       assert.isTrue(
@@ -174,9 +167,9 @@ describe('Client Caching Behavior', () => {
   });
 
   describe('when using attributeValues with embedded keys', () => {
-    it('should pre-populate the cache from attributes and only fetch non-pre-populated keys', async () => {
+    it('preserves and caches complete material from multiple explicit attribute values', async () => {
       const kasPrepopulatedUri = 'https://prepopulated.com/kas';
-      const kasFetchedUri = 'https://fetched.com/kas';
+      const kasFetchedUri = 'https://second.com/kas';
 
       // 1. Define the attribute that contains a pre-populated KAS key.
       // This simulates data coming from a policy service that includes the key material.
@@ -215,37 +208,19 @@ describe('Client Caching Behavior', () => {
         resourceMappings: [],
         obligations: [],
       };
-      const fetchedAttributeValue: Value = valueFor(valClassA);
-      fetchedAttributeValue.grants.push({
-        $typeName: 'policy.KeyAccessServer',
-        id: kasFetchedUri,
-        kasKeys: [],
-        uri: kasFetchedUri,
+      const fetchedAttributeValue: Value = { ...valueFor(valClassA), kasKeys: [] };
+      fetchedAttributeValue.kasKeys.push({
+        $typeName: 'policy.SimpleKasKey',
+        kasId: 'second-kas',
+        kasUri: kasFetchedUri,
         publicKey: {
-          $typeName: 'policy.PublicKey',
-          publicKey: {
-            case: 'remote',
-            value: kasFetchedUri,
-          },
+          $typeName: 'policy.SimpleKasPublicKey',
+          pem: Mocks.entityECPublicKey,
+          kid: 'second-kid',
+          algorithm: 3,
         },
-        sourceType: SourceType.EXTERNAL,
-        name: kasFetchedUri,
       });
-
-      // 2. Define the key that we expect the client to fetch over the network.
-      const mockKasFetchedKeyResponse: KasPublicKeyInfo = {
-        algorithm: 'ec:secp256r1',
-        kid: 'fetched-kid',
-        publicKey: Mocks.entityECPublicKey,
-        url: kasFetchedUri,
-      };
-
-      // 3. Set up the fetch stub. It should only succeed for the *fetched* key.
-      // If the code tries to fetch the prepopulated key, it will get a 404, causing a failure.
       fetchStub.returns(createFakeResponse({ error: 'Not Found' }, false, 404));
-      fetchStub.onCall(2).returns(createFakeResponse(mockKasFetchedKeyResponse)); // Succeeds on 3rd attempt
-
-      // const cacheSpy = sinon.spy(client, '_doFetchKasKeyWithCache');
 
       const encryptParams: EncryptParams = {
         ...new EncryptParamsBuilder()
@@ -258,21 +233,32 @@ describe('Client Caching Behavior', () => {
         },
       };
 
-      await client.encrypt(encryptParams);
+      const stream = await client.encrypt(encryptParams);
 
-      const cachedEntry = findEntryInCache(
+      const firstKey = findEntryInCache(
         client.kasKeyInfoCache,
         kasPrepopulatedUri,
         'rsa:2048',
-        undefined
+        'prepopulated-kid'
       );
-      assert(cachedEntry !== null, 'Key should be cached');
-
-      assert.equal(
-        fetchStub.callCount,
-        3,
-        'fetch was only called 3 times (base key, RPC, HTTP) for the one non-prepopulated key'
+      const secondKey = findEntryInCache(
+        client.kasKeyInfoCache,
+        kasFetchedUri,
+        'ec:secp256r1',
+        'second-kid'
       );
+      assert.isNotNull(firstKey);
+      assert.isNotNull(secondKey);
+      assert.equal((await firstKey)?.publicKey, Mocks.kasPublicKey);
+      assert.equal((await secondKey)?.publicKey, Mocks.entityECPublicKey);
+      assert.sameDeepMembers(
+        stream.manifest.encryptionInformation.keyAccess.map(({ url, kid }) => ({ url, kid })),
+        [
+          { url: kasPrepopulatedUri, kid: 'prepopulated-kid' },
+          { url: kasFetchedUri, kid: 'second-kid' },
+        ]
+      );
+      assert.equal(fetchStub.callCount, 0, 'complete mappings require no key lookup');
     });
 
     it('should handle multiple pre-populated keys with different KIDs for the same KAS', async () => {
@@ -327,7 +313,6 @@ describe('Client Caching Behavior', () => {
       };
 
       fetchStub.returns(createFakeResponse({ error: 'Not Found' }, false, 404));
-      const cacheSpy = sinon.spy(client, '_doFetchKasKeyWithCache');
 
       const encryptParams: EncryptParams = {
         ...new EncryptParamsBuilder()
@@ -341,7 +326,6 @@ describe('Client Caching Behavior', () => {
 
       await client.encrypt(encryptParams);
 
-      assert.isTrue(cacheSpy.calledTwice, 'cache method was called for both keys in splitPlan');
       assert.equal(fetchStub.callCount, 0, 'fetch should not be called at all');
 
       // Verify both keys are in the cache, distinguished by their KID.
@@ -433,7 +417,6 @@ describe('Client Caching Behavior', () => {
       // Set up the fetch stub to always fail.
       // This proves no network calls are made.
       fetchStub.returns(createFakeResponse({ error: 'Not Found' }, false, 404));
-      const cacheSpy = sinon.spy(client, '_doFetchKasKeyWithCache');
 
       const encryptParams: EncryptParams = {
         ...new EncryptParamsBuilder()
@@ -448,7 +431,6 @@ describe('Client Caching Behavior', () => {
 
       await client.encrypt(encryptParams);
 
-      assert.isTrue(cacheSpy.calledTwice, 'cache method was called once for the splitPlan');
       assert.equal(fetchStub.callCount, 0, 'fetch should not be called');
 
       // Verify both keys are in the cache, distinguished by their KID.
@@ -515,7 +497,6 @@ describe('Client Caching Behavior', () => {
       };
 
       fetchStub.returns(createFakeResponse({ error: 'Not Found' }, false, 404));
-      const cacheSpy = sinon.spy(client, '_doFetchKasKeyWithCache');
 
       const encryptParams: EncryptParams = {
         ...new EncryptParamsBuilder()
@@ -529,7 +510,6 @@ describe('Client Caching Behavior', () => {
 
       await client.encrypt(encryptParams);
 
-      assert.isTrue(cacheSpy.calledOnce, 'cache method was called once for the splitPlan');
       assert.equal(fetchStub.callCount, 0, 'fetch should not be called');
 
       const cachedEntry = findEntryInCache(
@@ -588,7 +568,6 @@ describe('Client Caching Behavior', () => {
       };
 
       fetchStub.returns(createFakeResponse({ error: 'Not Found' }, false, 404));
-      const cacheSpy = sinon.spy(client, '_doFetchKasKeyWithCache');
 
       const encryptParams: EncryptParams = {
         ...new EncryptParamsBuilder()
@@ -602,7 +581,6 @@ describe('Client Caching Behavior', () => {
 
       await client.encrypt(encryptParams);
 
-      assert.isTrue(cacheSpy.calledOnce, 'cache method was called once for the splitPlan');
       assert.equal(fetchStub.callCount, 0, 'fetch should not be called');
 
       const cachedEntry = findEntryInCache(

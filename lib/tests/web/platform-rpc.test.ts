@@ -5,7 +5,8 @@ import { authTokenInterceptor } from '../../src/auth/interceptors.js';
 import { PlatformClient } from '../../src/platform.js';
 import { attributeFQNsAsKeyMappings, attributeFQNsAsValues } from '../../src/policy/api.js';
 import { fetchWrappedKey } from '../../src/access/access-rpc.js';
-import { PermissionDeniedError } from '../../src/errors.js';
+import { Code, ConnectError } from '@connectrpc/connect';
+import { NetworkError, PermissionDeniedError } from '../../src/errors.js';
 
 const authProvider = {
   updateClientPublicKey: () => Promise.resolve(),
@@ -108,18 +109,49 @@ describe('Local Platform Connect RPC Client Tests', () => {
     }
   });
 
-  it(`attributeFQNsAsKeyMappings value with auth from api`, async () => {
-    // The mock policy resolves via legacy grants (no mapped keys), so this exercises
-    // GetKeyMappingsByFqns plus the fallback to GetAttributeValuesByFqns.
-    const fqns = ['https://granted.ns/attr/granted/value/granted'];
+  it('keeps unmapped values without requesting legacy attribute data', async () => {
+    const fqn = 'https://ungranted.ns/attr/ungranted/value/ungranted';
+    const calls: string[] = [];
+    const values = await attributeFQNsAsKeyMappings(
+      platformUrl,
+      {
+        interceptors: [
+          authTokenInterceptor(() => Promise.resolve('dummy-auth-token')),
+          (next) => (req) => {
+            calls.push(req.method.name);
+            return next(req);
+          },
+        ],
+      },
+      fqn
+    );
+    expect(calls).to.deep.equal(['GetKeyMappingsByFqns']);
+    expect(values).to.have.length(1);
+    expect(values[0].fqn).to.equal(fqn);
+    expect(values[0].kasKeys).to.deep.equal([]);
+  });
 
+  it('surfaces an unsupported key mappings RPC without retrying the deprecated RPC', async () => {
+    const calls: string[] = [];
     try {
-      const response = await attributeFQNsAsKeyMappings(platformUrl, authProvider, ...fqns);
-      expect(response[0].$typeName).to.equal('policy.Value');
-      expect(response[0].fqn).to.equal(fqns[0]);
-    } catch (e) {
-      expect.fail('Test failed missing auth headers', e);
+      await attributeFQNsAsKeyMappings(
+        platformUrl,
+        {
+          interceptors: [
+            () => (req) => {
+              calls.push(req.method.name);
+              return Promise.reject(new ConnectError('unsupported', Code.Unimplemented));
+            },
+          ],
+        },
+        'https://example.org/attr/color/value/red'
+      );
+      expect.fail('expected the key mappings request to fail');
+    } catch (error) {
+      expect(error).to.be.instanceOf(NetworkError);
+      expect((error as Error).message).to.match(/upgrade/i);
     }
+    expect(calls).to.deep.equal(['GetKeyMappingsByFqns']);
   });
 
   it(`rewrap key with auth`, async () => {

@@ -11,10 +11,7 @@ import { getMocks } from '../mocks/index.js';
 import type { Value } from '../../src/platform/policy/objects_pb.js';
 import { Algorithm } from '../../src/platform/policy/objects_pb.js';
 import { create } from '@bufbuild/protobuf';
-import {
-  GetAttributeValuesByFqnsResponseSchema,
-  GetKeyMappingsByFqnsResponseSchema,
-} from '../../src/platform/policy/attributes/attributes_pb.js';
+import { GetKeyMappingsByFqnsResponseSchema } from '../../src/platform/policy/attributes/attributes_pb.js';
 import { base64 } from '../../src/encodings/index.js';
 import type { Attribute } from '../../src/policy/attributes.js';
 
@@ -249,18 +246,6 @@ describe('client wrapper tests', function () {
       },
     };
 
-    const getAttributeValuesByFqnsResponse = create(GetAttributeValuesByFqnsResponseSchema, {
-      fqnAttributeValues: {
-        [attributeValueFqn]: {
-          value: valueWithAttribute,
-          attribute: valueWithAttribute.attribute,
-        },
-        [attributeOnlyFqn]: {
-          attribute: attributeOnly,
-        },
-      },
-    });
-
     // The encrypt autoconfigure path resolves key splits via GetKeyMappingsByFqns.
     // The server resolves effective keys per FQN (value > definition > namespace):
     // attributeValueFqn resolves to its value-level key, attributeOnlyFqn to its
@@ -277,14 +262,6 @@ describe('client wrapper tests', function () {
       if (url.includes('GetKeyMappingsByFqns')) {
         return Promise.resolve(
           new Response(JSON.stringify(getKeyMappingsByFqnsResponse), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          })
-        );
-      }
-      if (url.includes('GetAttributeValuesByFqns')) {
-        return Promise.resolve(
-          new Response(JSON.stringify(getAttributeValuesByFqnsResponse), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
           })
