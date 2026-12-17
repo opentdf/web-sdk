@@ -3,6 +3,10 @@ import { fake } from 'sinon';
 import { AccessToken, type AccessTokenResponse } from '../../../src/auth/oidc.js';
 import { DefaultCryptoService, generateSigningKeyPair } from '../../../tdf3/src/crypto/index.js';
 import type { KeyPair } from '../../../tdf3/src/crypto/declarations.js';
+import { OIDCClientCredentialsProvider } from '../../../src/auth/oidc-clientcredentials-provider.js';
+import { OIDCRefreshTokenProvider } from '../../../src/auth/oidc-refreshtoken-provider.js';
+import { OIDCExternalJwtProvider } from '../../../src/auth/oidc-externaljwt-provider.js';
+import { ConfigurationError } from '../../../src/errors.js';
 
 // // const qsparse = (s: string) => Object.fromEntries(new URLSearchParams(s));
 const qsparse = (s: string) =>
@@ -58,6 +62,29 @@ function makeJwt(exp: number): string {
 // these tests use poor man's mocking
 describe('AccessToken', () => {
   describe('userinfo endpoint', () => {
+    it('rejects DPoP without a key before contacting userinfo', async () => {
+      const mf = mockFetch();
+      const token = new AccessToken(
+        {
+          exchange: 'client',
+          clientId: 'id',
+          clientSecret: 'secret',
+          oidcOrigin: 'https://auth.invalid',
+          dpopEnabled: true,
+        },
+        DefaultCryptoService,
+        mf
+      );
+      let error: unknown;
+      try {
+        await token.info('token');
+      } catch (e) {
+        error = e;
+      }
+      expect(error).to.be.instanceOf(ConfigurationError);
+      expect(errorMessage(error)).to.match(/required when DPoP is enabled/);
+      expect(mf.callCount).to.equal(0);
+    });
     it('appends Auth header and calls userinfo', async () => {
       const mf = mockFetch({ access_token: 'fdfsdffsdf' });
       const accessToken = new AccessToken(
@@ -399,6 +426,126 @@ describe('AccessToken', () => {
   });
 
   describe('withCreds', () => {
+    for (const [name, create] of [
+      [
+        'client credentials',
+        () =>
+          new OIDCClientCredentialsProvider({
+            clientId: 'id',
+            clientSecret: 'secret',
+            oidcOrigin: 'https://auth.invalid',
+            dpopEnabled: true,
+          }),
+      ],
+      [
+        'refresh token',
+        () =>
+          new OIDCRefreshTokenProvider({
+            clientId: 'id',
+            refreshToken: 'refresh',
+            oidcOrigin: 'https://auth.invalid',
+            dpopEnabled: true,
+          }),
+      ],
+      [
+        'external JWT',
+        () =>
+          new OIDCExternalJwtProvider({
+            clientId: 'id',
+            externalJwt: 'jwt',
+            oidcOrigin: 'https://auth.invalid',
+            dpopEnabled: true,
+          }),
+      ],
+    ] as const) {
+      it(`${name} fails before network access without a key and succeeds after binding`, async () => {
+        const provider = create();
+        const mf = mockFetch({ access_token: 'test_token', refresh_token: 'refresh' });
+        provider.oidcAuth.request = mf;
+        const request = {
+          url: 'https://kas.invalid/v2/rewrap',
+          method: 'POST' as const,
+          headers: {},
+        };
+        let error: unknown;
+        try {
+          await provider.withCreds(request);
+        } catch (e) {
+          error = e;
+        }
+        expect(error).to.be.instanceOf(ConfigurationError);
+        expect(errorMessage(error)).to.match(/required when DPoP is enabled/);
+        expect(mf.callCount).to.equal(0);
+
+        await provider.updateClientPublicKey(await generateTestSigningKey());
+        const result = await provider.withCreds(request);
+        expect(result.headers).to.have.property('DPoP');
+        expect(mf.callCount).to.be.greaterThan(0);
+      });
+    }
+
+    it('uses the same key for both token request headers if the key changes during export', async () => {
+      const first = await generateTestSigningKey();
+      const second = await generateTestSigningKey();
+      const mf = mockFetch({ access_token: 'test_token' });
+      const service = { ...DefaultCryptoService };
+      const token = new AccessToken(
+        {
+          exchange: 'client',
+          clientId: 'id',
+          clientSecret: 'secret',
+          oidcOrigin: 'https://auth.invalid',
+          dpopEnabled: true,
+          signingKey: first,
+        },
+        service,
+        mf
+      );
+      service.exportPublicKeyPem = async (key) => {
+        const pem = await DefaultCryptoService.exportPublicKeyPem(key);
+        await token.refreshTokenClaimsWithClientPubkeyIfNeeded(second);
+        return pem;
+      };
+      await token.get();
+      const headers = mf.lastCall.lastArg.headers as Record<string, string>;
+      const { jwk } = JSON.parse(
+        atob(headers.DPoP.split('.')[0].replace(/-/g, '+').replace(/_/g, '/'))
+      ) as { jwk: JsonWebKey };
+      expect(atob(headers['X-VirtruPubKey'])).to.equal(
+        await DefaultCryptoService.exportPublicKeyPem(first.publicKey)
+      );
+      expect(jwk).to.deep.equal(await DefaultCryptoService.exportPublicKeyJwk(first.publicKey));
+    });
+
+    it('uses the key captured before awaiting token retrieval', async () => {
+      const first = await generateTestSigningKey();
+      const second = await generateTestSigningKey();
+      const token = new AccessToken(
+        {
+          exchange: 'client',
+          clientId: 'id',
+          clientSecret: 'secret',
+          oidcOrigin: 'https://auth.invalid',
+          dpopEnabled: true,
+          signingKey: first,
+        },
+        DefaultCryptoService
+      );
+      token.get = async () => {
+        await token.refreshTokenClaimsWithClientPubkeyIfNeeded(second);
+        return 'test_token';
+      };
+      const result = await token.withCreds({
+        url: 'https://kas.invalid/v2/rewrap',
+        method: 'POST',
+        headers: {},
+      });
+      const { jwk } = JSON.parse(
+        atob(String(result.headers.DPoP).split('.')[0].replace(/-/g, '+').replace(/_/g, '/'))
+      ) as { jwk: JsonWebKey };
+      expect(jwk).to.deep.equal(await DefaultCryptoService.exportPublicKeyJwk(first.publicKey));
+    });
+
     it('returns Bearer token without signingKey when DPoP is disabled', async () => {
       const mf = mockFetch({ access_token: 'test_token' });
       const accessToken = new AccessToken(
