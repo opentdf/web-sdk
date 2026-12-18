@@ -1,12 +1,7 @@
-import type {
-  Attribute,
-  KeyAccessServer,
-  Namespace,
-  Value,
-} from '../../../src/policy/attributes.js';
+import type { Attribute, Namespace, Value } from '../../../src/policy/attributes.js';
 import { AttributeRuleType } from '../../../src/policy/attributes.js';
 import { kasECCert, kasPublicKey } from '../../mocks/pems.js';
-import { KasPublicKeyAlgEnum, SourceType } from '../../../src/platform/policy/objects_pb.js';
+import { Algorithm } from '../../../src/platform/policy/objects_pb.js';
 
 export const kasAu = 'https://kas.au/';
 export const kasCa = 'https://kas.ca/';
@@ -42,7 +37,7 @@ export const valRelNzl = `${attrREL}/value/NZL`;
 export const valRelUsa = `${attrREL}/value/USA`;
 export const valRelFvey = `${attrREL}/value/FVEY`;
 
-// For testing grant specificity
+// For testing mapped key specificity
 export const nsGranted = 'https://granted.ns';
 export const nsUngranted = 'https://ungranted.ns';
 export const attrGG = `${nsGranted}/attr/granted`;
@@ -58,55 +53,34 @@ export const valUGU = `${attrUG}/value/ungranted`;
 export const valUUG = `${attrUU}/value/granted`;
 export const valUUU = `${attrUU}/value/ungranted`;
 
-export const kases: Record<string, KeyAccessServer> = Object.fromEntries(
-  [
-    kasAu,
-    kasCa,
-    kasUk,
-    kasNz,
-    kasUs,
-    kasUsHCS,
-    kasUsSA,
-    authority,
-    otherAuth,
-    specifiedKas,
-    evenMoreSpecificKas,
-    lessSpecificKas,
-  ].map((k) => [
-    k,
-    {
-      $typeName: 'policy.KeyAccessServer',
-      id: k,
-      kasKeys: [],
-      uri: k,
-      publicKey: {
-        $typeName: 'policy.PublicKey',
-        publicKey: {
-          case: 'cached',
-          value: {
-            $typeName: 'policy.KasPublicKeySet',
-            keys: [
-              {
-                $typeName: 'policy.KasPublicKey',
-                pem: kasECCert,
-                kid: 'e1',
-                alg: KasPublicKeyAlgEnum.EC_SECP256R1,
-              },
-              {
-                $typeName: 'policy.KasPublicKey',
-                pem: kasPublicKey,
-                kid: 'r1',
-                alg: KasPublicKeyAlgEnum.RSA_2048,
-              },
-            ],
-          },
-        },
-      },
-      sourceType: SourceType.INTERNAL,
-      name: k,
+function mappedKeys(kasUri: string, multiple = false): Value['kasKeys'] {
+  const rsa: Value['kasKeys'][number] = {
+    $typeName: 'policy.SimpleKasKey',
+    kasUri,
+    kasId: kasUri,
+    publicKey: {
+      $typeName: 'policy.SimpleKasPublicKey',
+      algorithm: Algorithm.RSA_2048,
+      kid: 'r1',
+      pem: kasPublicKey,
     },
-  ])
-);
+  };
+  if (!multiple) return [rsa];
+  return [
+    {
+      $typeName: 'policy.SimpleKasKey',
+      kasUri,
+      kasId: kasUri,
+      publicKey: {
+        $typeName: 'policy.SimpleKasPublicKey',
+        algorithm: Algorithm.EC_P256,
+        kid: 'e1',
+        pem: kasECCert,
+      },
+    },
+    rsa,
+  ];
+}
 
 export const namespaces: Record<string, Namespace> = {};
 for (const ns of [nsStandard, nsGranted, nsUngranted]) {
@@ -120,7 +94,7 @@ for (const ns of [nsStandard, nsGranted, nsUngranted]) {
     kasKeys: [],
   };
   if (ns == nsGranted) {
-    namespaces[ns].grants = [kases[lessSpecificKas]];
+    namespaces[ns].kasKeys = mappedKeys(lessSpecificKas, true);
   }
 }
 
@@ -180,7 +154,7 @@ for (const fqn of [attrGG, attrGU, attrUG, attrUU]) {
     rule: AttributeRuleType.UNSPECIFIED,
   };
   if (groups.at == 'granted') {
-    attributes[fqn].grants = [kases[specifiedKas]];
+    attributes[fqn].kasKeys = mappedKeys(specifiedKas, true);
   }
 }
 
@@ -222,7 +196,7 @@ for (const fqn of [
   if (!attribute.values) {
     attribute.values = [];
   }
-  let grants: string[] | undefined = undefined;
+  let mappedKasUris: string[] | undefined = undefined;
   switch (m[1]) {
     case attrCLS:
       // defaults only
@@ -230,35 +204,35 @@ for (const fqn of [
     case attrN2K:
       switch (value) {
         case 'INT':
-          grants = [kasUk];
+          mappedKasUris = [kasUk];
           break;
         case 'HCS':
-          grants = [kasUsHCS];
+          mappedKasUris = [kasUsHCS];
           break;
         case 'SI':
-          grants = [kasUsSA];
+          mappedKasUris = [kasUsSA];
           break;
       }
       break;
     case attrREL:
       switch (value) {
         case 'FVEY':
-          grants = [kasAu, kasCa, kasNz, kasUk, kasUs];
+          mappedKasUris = [kasAu, kasCa, kasNz, kasUk, kasUs];
           break;
         case 'AUS':
-          grants = [kasAu];
+          mappedKasUris = [kasAu];
           break;
         case 'CAN':
-          grants = [kasCa];
+          mappedKasUris = [kasCa];
           break;
         case 'GBR':
-          grants = [kasUk];
+          mappedKasUris = [kasUk];
           break;
         case 'NZL':
-          grants = [kasNz];
+          mappedKasUris = [kasNz];
           break;
         case 'USA':
-          grants = [kasUs];
+          mappedKasUris = [kasUs];
           break;
       }
       break;
@@ -268,7 +242,7 @@ for (const fqn of [
     case attrUU:
       {
         if (value == 'granted') {
-          grants = [evenMoreSpecificKas];
+          mappedKasUris = [evenMoreSpecificKas];
         }
       }
       break;
@@ -280,12 +254,11 @@ for (const fqn of [
     fqn,
     active: true,
     id: '',
-    kasKeys: [],
+    kasKeys: (mappedKasUris ?? []).flatMap((uri) => mappedKeys(uri, uri === evenMoreSpecificKas)),
     resourceMappings: [],
     subjectMappings: [],
     grants: [],
     obligations: [],
-    ...(grants && { grants: grants.map((g) => kases[g]) }),
     $typeName: 'policy.Value',
   };
 
