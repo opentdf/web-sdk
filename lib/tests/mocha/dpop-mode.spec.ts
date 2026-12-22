@@ -6,6 +6,9 @@ import {
   fullDPoPHTU,
   legacyRpcDPoPHTU,
 } from '../../src/auth/dpop-mode.js';
+import { authProviderInterceptor, authTokenDPoPInterceptor } from '../../src/auth/interceptors.js';
+import * as jose from 'jose';
+import type { AuthProvider, HttpRequest } from '../../src/auth/auth.js';
 
 const rpcUrl = 'https://kas.example/proxy/kas.AccessService/Rewrap?ignored=1#fragment';
 const procedure = '/kas.AccessService/Rewrap';
@@ -180,6 +183,26 @@ describe('resource DPoP mode discovery', () => {
     expect(legacyRpcDPoPHTU(rpcUrl)).to.equal(procedure);
   });
 
+  it('passes the actual Connect URL and negotiated htu to an AuthProvider', async () => {
+    let seen: HttpRequest | undefined;
+    const provider: AuthProvider = {
+      dpopModeResolver: new DPoPModeResolver({ mode: 'legacy' }),
+      updateClientPublicKey: () => Promise.resolve(),
+      withCreds: (request) => {
+        seen = request;
+        return Promise.resolve(request);
+      },
+    };
+    const interceptor = authProviderInterceptor(provider);
+    const request = { url: rpcUrl, header: new Headers() } as Parameters<
+      ReturnType<typeof interceptor>
+    >[0];
+    const next = (r: typeof request) => Promise.resolve(r);
+    await interceptor(next as unknown as Parameters<typeof interceptor>[0])(request);
+    expect(seen?.url).to.equal(rpcUrl);
+    expect(seen?.dpopHtu).to.equal(procedure);
+  });
+
   it('retries soon after a non-200, non-missing status', async () => {
     let now = 0;
     let calls = 0;
@@ -263,5 +286,22 @@ describe('resource DPoP mode discovery', () => {
     expect(await other).to.equal(fullHtu);
     expect(await resolver.htuForRpc(rpcUrl)).to.equal(fullHtu);
     expect(calls).to.equal(1);
+  });
+
+  it('signs the resolver-selected htu in authTokenDPoPInterceptor', async () => {
+    for (const [mode, expected] of [
+      ['legacy', procedure],
+      ['rfc9449', fullHtu],
+    ] as const) {
+      const interceptor = authTokenDPoPInterceptor({
+        tokenProvider: () => Promise.resolve('token'),
+        dpopModeResolver: new DPoPModeResolver({ mode }),
+      });
+      const header = new Headers();
+      const request = { url: rpcUrl, header } as Parameters<ReturnType<typeof interceptor>>[0];
+      const next = (r: typeof request) => Promise.resolve(r);
+      await interceptor(next as unknown as Parameters<typeof interceptor>[0])(request);
+      expect(jose.decodeJwt(header.get('DPoP')!).htu).to.equal(expected);
+    }
   });
 });

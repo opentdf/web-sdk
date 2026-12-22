@@ -15,6 +15,7 @@ import {
   tdfSpecVersion,
   OpenTDF,
   DecoratedStream,
+  type DPoPMode,
   isPublicKeyAlgorithm,
   PUBLIC_KEY_ALGORITHMS,
 } from '@opentdf/sdk';
@@ -32,6 +33,7 @@ type AuthToProcess = {
   concurrencyLimit?: number;
   oidcEndpoint?: string;
   userId?: string;
+  dpopMode?: DPoPMode;
 };
 
 type LoggedAuthProvider = AuthProvider & {
@@ -63,7 +65,7 @@ const readJsonFileText = async (path: string): Promise<string> =>
   new TextDecoder().decode(await readFile(path));
 
 async function processAuth(
-  { auth, clientId, clientSecret, concurrencyLimit, oidcEndpoint, userId }: AuthToProcess,
+  { auth, clientId, clientSecret, concurrencyLimit, oidcEndpoint, userId, dpopMode }: AuthToProcess,
   dpopKeyPair?: KeyPair
 ): Promise<LoggedAuthProvider> {
   log('DEBUG', 'Processing auth params');
@@ -96,6 +98,7 @@ async function processAuth(
     exchange: 'client',
     clientSecret,
     dpopEnabled: !!dpopKeyPair,
+    dpopMode,
     signingKey: dpopKeyPair,
   });
   if (concurrencyLimit !== 1) {
@@ -104,6 +107,7 @@ async function processAuth(
   const requestLog: AuthProviders.HttpRequest[] = [];
   return {
     requestLog,
+    dpopModeResolver: actual.dpopModeResolver,
     updateClientPublicKey: async (signingKey: KeyPair) => {
       await actual.updateClientPublicKey(signingKey);
       log('DEBUG', `updateClientPublicKey: [${JSON.stringify(signingKey.publicKey)}]`);
@@ -518,6 +522,13 @@ export const handleArgs = (args: string[]) => {
         group: 'Security:',
         desc: 'Path to PEM-encoded PKCS8 private key for DPoP signing; its algorithm is inferred. Implies --dpop.',
         type: 'string',
+      })
+      .option('dpopMode', {
+        alias: 'dpop-mode',
+        group: 'Security:',
+        desc: 'Resource DPoP htu style: auto discovers per server, legacy signs RPC procedure paths, rfc9449 signs full URLs.',
+        choices: ['auto', 'legacy', 'rfc9449'] as const,
+        default: 'auto' as const,
       })
       .implies('auth', '--no-clientId')
       .implies('auth', '--no-clientSecret')

@@ -44,6 +44,7 @@ export const clientSecretAuthProvider = async (
       oidcTokenEndpoint: clientConfig.oidcTokenEndpoint,
       oidcUserInfoEndpoint: clientConfig.oidcUserInfoEndpoint,
       dpopEnabled: clientConfig.dpopEnabled,
+      dpopMode: clientConfig.dpopMode,
       signingKey: clientConfig.signingKey,
     },
     cryptoService
@@ -79,6 +80,7 @@ export const externalAuthProvider = async (
       oidcTokenEndpoint: clientConfig.oidcTokenEndpoint,
       oidcUserInfoEndpoint: clientConfig.oidcUserInfoEndpoint,
       dpopEnabled: clientConfig.dpopEnabled,
+      dpopMode: clientConfig.dpopMode,
       signingKey: clientConfig.signingKey,
     },
     cryptoService
@@ -112,6 +114,7 @@ export const refreshAuthProvider = async (
       oidcTokenEndpoint: clientConfig.oidcTokenEndpoint,
       oidcUserInfoEndpoint: clientConfig.oidcUserInfoEndpoint,
       dpopEnabled: clientConfig.dpopEnabled,
+      dpopMode: clientConfig.dpopMode,
       signingKey: clientConfig.signingKey,
     },
     cryptoService
