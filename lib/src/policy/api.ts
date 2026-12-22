@@ -19,12 +19,8 @@ function attributeFqnFromValueFqn(valueFqn: string): string {
 
 /**
  * Resolves attribute value FQNs to {@link Value}s carrying their effective mapped KAS
- * keys via the GetKeyMappingsByFqns RPC, the client-side key-split read path that
- * replaces the deprecated GetAttributeValuesByFqns during encrypt.
- *
- * Values with no mapped keys (e.g. configured only with legacy KAS grants) are
- * resolved through {@link attributeFQNsAsValues} so their grants still apply. Older
- * platforms that do not implement GetKeyMappingsByFqns fall back to the same helper.
+ * keys via the GetKeyMappingsByFqns RPC. Values without mapped keys are retained
+ * so the client can substitute a Base Key before planning splits.
  */
 export async function attributeFQNsAsKeyMappings(
   platformUrl: string,
@@ -39,38 +35,38 @@ export async function attributeFQNsAsKeyMappings(
     response = await platform.v1.attributes.getKeyMappingsByFqns({ fqns });
   } catch (e) {
     if (e instanceof ConnectError && e.code === Code.Unimplemented) {
-      return fetchAttributeFQNsAsValues(platform, platformUrl, fqns);
+      throw new NetworkError(
+        `[${platformUrl}] [GetKeyMappingsByFqns] ${extractRpcErrorMessage(e)}. ` +
+          'Upgrade the platform or supply complete mapped attribute values, including attribute rules and KAS keys.'
+      );
     }
     throw new NetworkError(`[${platformUrl}] [GetKeyMappingsByFqns] ${extractRpcErrorMessage(e)}`);
   }
 
   const values: Value[] = [];
-  const legacyGrantFqns: string[] = [];
-  // Iterate the requested FQNs (not the response map) so a value the server omits
-  // still falls back rather than being silently dropped. The server normalizes
-  // response keys to lower case (resolveValueFqns), so look them up lower-cased.
+  // The server normalizes response keys to lower case. An omitted value can still
+  // use the rule returned for another value of the same attribute.
+  const rulesByAttribute = new Map<string, NonNullable<Value['attribute']>['rule']>();
   for (const fqn of fqns) {
     const mapping = response.fqnKeyMappings[fqn.toLowerCase()];
-    if (!mapping?.keys.length) {
-      // No mapped keys (legacy-grant-only value, or omitted by the server); resolve
-      // via the full attribute lookup, which also surfaces genuinely missing FQNs.
-      legacyGrantFqns.push(fqn);
-      continue;
+    if (mapping) {
+      rulesByAttribute.set(attributeFqnFromValueFqn(fqn).toLowerCase(), mapping.rule);
     }
+  }
+
+  for (const fqn of fqns) {
+    const mapping = response.fqnKeyMappings[fqn.toLowerCase()];
+    const attributeFqn = attributeFqnFromValueFqn(fqn);
     values.push(
       create(ValueSchema, {
         fqn,
-        kasKeys: mapping.keys,
+        kasKeys: mapping?.keys ?? [],
         attribute: create(AttributeSchema, {
-          fqn: attributeFqnFromValueFqn(fqn),
-          rule: mapping.rule,
+          fqn: attributeFqn,
+          rule: mapping?.rule ?? rulesByAttribute.get(attributeFqn.toLowerCase()),
         }),
       })
     );
-  }
-
-  if (legacyGrantFqns.length) {
-    values.push(...(await fetchAttributeFQNsAsValues(platform, platformUrl, legacyGrantFqns)));
   }
 
   return values;
@@ -87,8 +83,7 @@ export async function attributeFQNsAsValues(
   return fetchAttributeFQNsAsValues(platform, platformUrl, fqns);
 }
 
-// Resolves attribute value FQNs via GetAttributeValuesByFqns using an existing
-// platform client, so callers (e.g. the key-mappings fallback) can reuse one client.
+// Resolves attribute value FQNs via GetAttributeValuesByFqns.
 async function fetchAttributeFQNsAsValues(
   platform: PlatformClient,
   platformUrl: string,

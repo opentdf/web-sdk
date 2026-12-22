@@ -1,18 +1,26 @@
+import { create } from '@bufbuild/protobuf';
 import { assert } from 'chai';
 import sinon from 'sinon';
 import type { HttpRequest } from '../../tdf3/src/client/index.js';
 import { Client } from '../../tdf3/src/client/index.js';
-import { getMocks } from '../mocks/index.js';
 import { EncryptParamsBuilder } from '../../tdf3/src/client/builders.js';
-import type { GetAttributeValuesByFqnsResponse } from '../../src/platform/policy/attributes/attributes_pb.js';
-import type { Attribute, KeyAccessServer, Namespace, Value } from '../../src/policy/attributes.js';
-import { AttributeRuleType } from '../../src/policy/attributes.js';
-import { SourceType } from '../../src/platform/policy/objects_pb.js';
-import type { KasPublicKeyInfo } from '../../src/access.js';
+import { base64 } from '../../src/encodings/index.js';
+import { ConfigurationError } from '../../src/errors.js';
+import {
+  Algorithm,
+  AttributeRuleTypeEnum,
+  ValueSchema,
+} from '../../src/platform/policy/objects_pb.js';
+import { getMocks } from '../mocks/index.js';
 
 const Mocks = getMocks();
-const kasUrl = 'http://localhost:3000/kas';
-const platformUrl = 'http://localhost:3000';
+const platformUrl = 'https://platform.example';
+const defaultKas = 'https://configured.example/kas';
+const baseKas = 'https://base.example/kas';
+const mappedKas = 'https://mapped.example/kas';
+const attributeFqn = 'https://example.com/attr/classification';
+const mappedFqn = `${attributeFqn}/value/mapped`;
+const unmappedFqn = `${attributeFqn}/value/unmapped`;
 
 const authProvider = {
   updateClientPublicKey: async () => {},
@@ -23,44 +31,51 @@ const authProvider = {
     }),
 };
 
-// const _createFakeResponse = (body: unknown, ok = true, status = 200) => {
-//   const bodyString = JSON.stringify(body);
-//   return Promise.resolve({
-//     ok,
-//     status,
-//     headers: new Headers({ 'Content-Type': 'application/json' }),
-//     json: () => Promise.resolve(JSON.parse(bodyString)),
-//     text: () => Promise.resolve(bodyString),
-//   } as Response);
-// };
+const mappedKey = (kasUri: string, kid: string, pem: string) => ({
+  kasId: `id-${kid}`,
+  kasUri,
+  publicKey: { algorithm: Algorithm.EC_P256, kid, pem },
+});
 
-const createFakeResponse = (body: unknown, ok = true, status = 200) => {
-  const bodyString = JSON.stringify(body);
-  return Promise.resolve({
-    ok,
+const baseConfiguration = {
+  configuration: {
+    base_key: {
+      kas_uri: baseKas,
+      public_key: { algorithm: 'rsa:2048', kid: 'base-kid', pem: Mocks.kasPublicKey },
+    },
+  },
+};
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
     status,
-    headers: new Headers({ 'Content-Type': 'application/json' }),
-    json: () => Promise.resolve(JSON.parse(bodyString)),
-    text: () => Promise.resolve(bodyString),
-  } as Response);
-};
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
 
-// The autoconfigure encrypt path calls GetKeyMappingsByFqns first. These fixtures
-// resolve via grants / cached keys, so an empty key-mappings response makes the
-// client fall back to GetAttributeValuesByFqns, exercising the same resolution.
-const emptyKeyMappingsResponse = {
-  $typeName: 'policy.attributes.GetKeyMappingsByFqnsResponse',
-  fqnKeyMappings: {},
-};
+function urlFor(input: string | URL | Request): string {
+  return typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+}
 
-describe('Client Caching Behavior', () => {
+async function expectBaseKeyError(action: Promise<unknown>): Promise<void> {
+  try {
+    await action;
+  } catch (error) {
+    assert.instanceOf(error, ConfigurationError);
+    assert.match(error.message, /Base\s*Key/i);
+    return;
+  }
+  assert.fail('expected ConfigurationError identifying the Base Key');
+}
+
+describe('autoconfigure key splits', () => {
   let client: Client;
   let fetchStub: sinon.SinonStub;
 
   beforeEach(() => {
     client = new Client({
-      kasEndpoint: kasUrl,
-      platformUrl: platformUrl,
+      kasEndpoint: defaultKas,
+      platformUrl,
       dpopKeys: Mocks.entityKeyPair(),
       clientId: 'id',
       authProvider,
@@ -68,430 +83,449 @@ describe('Client Caching Behavior', () => {
     fetchStub = sinon.stub(globalThis, 'fetch');
   });
 
-  afterEach(() => {
-    sinon.restore();
-  });
+  afterEach(() => sinon.restore());
 
-  describe('attributeValues with cached keys', () => {
-    describe('same kids, different uri', () => {
-      it('should create multiple splits for ALL_OF', async () => {
-        const nsOne: Namespace = {
-          $typeName: 'policy.Namespace',
-          fqn: 'https://ns-one.example',
-          name: 'ns-one.example',
-          active: true,
-          grants: [],
-          id: 'ns-one.example',
-          kasKeys: [],
-        };
-
-        const kasOne: KeyAccessServer = {
-          $typeName: 'policy.KeyAccessServer',
-          id: 'kas-one-id',
-          kasKeys: [],
-          uri: 'https://kas-one.example/kas',
-          publicKey: {
-            $typeName: 'policy.PublicKey',
-            remote: 'https://kas-one.example/kas',
-          } as unknown as KeyAccessServer['publicKey'],
-          sourceType: SourceType.EXTERNAL,
-          name: 'kas-one.example',
-        };
-        const kasTwo: KeyAccessServer = {
-          $typeName: 'policy.KeyAccessServer',
-          id: 'kas-two-id',
-          kasKeys: [],
-          uri: 'https://kas-two.example/kas',
-          publicKey: {
-            remote: 'https://kas-two.example/kas',
-          } as unknown as KeyAccessServer['publicKey'],
-          sourceType: SourceType.EXTERNAL,
-          name: 'kas-two.example',
-        };
-
-        const attrOne: Attribute = {
-          fqn: 'https://kas-one.example/attr/attr-to-test',
-          namespace: nsOne,
-          active: true,
-          name: 'Classification',
-          rule: AttributeRuleType.ALL_OF,
-          $typeName: 'policy.Attribute',
-          grants: [],
-          id: 'attr-one-id',
-          kasKeys: [],
-          values: [],
-        };
-
-        const attrOneValueOneKey = {
-          algorithm: 'ec:secp256r1',
-          kid: 'same-kid-as-other-keys',
-          publicKey: Mocks.entityECPublicKey,
-          url: kasOne.uri,
-        } satisfies KasPublicKeyInfo;
-        const attrOneValueTwoKey = {
-          algorithm: 'ec:secp256r1',
-          kid: 'same-kid-as-other-keys',
-          publicKey: Mocks.extraECPublicKey,
-          url: kasTwo.uri,
-        } satisfies KasPublicKeyInfo;
-
-        const attrOneValueOne: Value = {
-          $typeName: 'policy.Value',
-          fqn: 'https://kas-one.example/attr/attr-to-test/value/one',
-          kasKeys: [
-            {
-              $typeName: 'policy.SimpleKasKey',
-              kasId: kasOne.id,
-              kasUri: kasOne.uri,
-              publicKey: {
-                $typeName: 'policy.SimpleKasPublicKey',
-                algorithm: 3,
-                kid: attrOneValueOneKey.kid,
-                pem: attrOneValueOneKey.publicKey,
+  for (const sameKid of [false, true]) {
+    it(`uses mapped key material for both ALL_OF recipients${sameKid ? ' with the same KID' : ''}`, async () => {
+      const otherKas = 'https://other.example/kas';
+      const firstKid = 'first-kid';
+      const secondKid = sameKid ? firstKid : 'second-kid';
+      fetchStub.callsFake((input: string | URL | Request) => {
+        const url = urlFor(input);
+        if (url.includes('GetKeyMappingsByFqns')) {
+          return Promise.resolve(
+            jsonResponse({
+              fqnKeyMappings: {
+                [mappedFqn]: {
+                  rule: AttributeRuleTypeEnum.ALL_OF,
+                  keys: [mappedKey(mappedKas, firstKid, Mocks.entityECPublicKey)],
+                },
+                [unmappedFqn]: {
+                  rule: AttributeRuleTypeEnum.ALL_OF,
+                  keys: [mappedKey(otherKas, secondKid, Mocks.extraECPublicKey)],
+                },
               },
-            },
-          ],
-          id: 'attr-value-one-id',
-          attribute: attrOne,
-          value: 'one',
-          grants: [],
-          active: true,
-          subjectMappings: [],
-          resourceMappings: [],
-          obligations: [],
-        };
-        const attrOneValueTwo: Value = {
-          $typeName: 'policy.Value',
-          fqn: 'https://kas-one.example/attr/attr-to-test/value/two',
-          kasKeys: [
-            {
-              $typeName: 'policy.SimpleKasKey',
-              kasId: kasTwo.id,
-              kasUri: kasTwo.uri,
-              publicKey: {
-                $typeName: 'policy.SimpleKasPublicKey',
-                algorithm: 3,
-                kid: attrOneValueTwoKey.kid,
-                pem: attrOneValueTwoKey.publicKey,
-              },
-            },
-          ],
-          id: 'attr-value-two-id',
-          attribute: attrOne,
-          value: 'two',
-          grants: [],
-          active: true,
-          subjectMappings: [],
-          resourceMappings: [],
-          obligations: [],
-        };
-
-        const attrValueByFqnResponse: GetAttributeValuesByFqnsResponse = {
-          $typeName: 'policy.attributes.GetAttributeValuesByFqnsResponse',
-          fqnAttributeValues: {
-            [attrOneValueOne.fqn]: {
-              $typeName: 'policy.attributes.GetAttributeValuesByFqnsResponse.AttributeAndValue',
-              attribute: attrOne,
-              value: attrOneValueOne,
-            },
-            [attrOneValueTwo.fqn]: {
-              $typeName: 'policy.attributes.GetAttributeValuesByFqnsResponse.AttributeAndValue',
-              attribute: attrOne,
-              value: attrOneValueTwo,
-            },
-          },
-        };
-
-        fetchStub.returns(createFakeResponse({ error: 'Not Found' }, false, 404));
-        fetchStub.onCall(0).returns(createFakeResponse(emptyKeyMappingsResponse));
-        fetchStub.onCall(1).returns(createFakeResponse(attrValueByFqnResponse));
-        fetchStub.onCall(4).returns(createFakeResponse(attrOneValueOneKey));
-        fetchStub.onCall(7).returns(createFakeResponse(attrOneValueTwoKey));
-
-        const encryptParams = new EncryptParamsBuilder()
-          .withStringSource('some data to encrypt')
-          .withAttributes([attrOneValueOne.fqn, attrOneValueTwo.fqn])
-          .withAutoconfigure()
-          .build();
-
-        const stream = await client.encrypt(encryptParams);
-        assert(
-          stream.manifest.encryptionInformation.keyAccess.length === 2,
-          'Should have 2 items in KAO'
-        );
+            })
+          );
+        }
+        throw new Error(`unexpected fetch: ${url}`);
       });
-    });
 
-    it('should create multiple splits for ALL_OF', async () => {
-      const nsOne: Namespace = {
-        $typeName: 'policy.Namespace',
-        fqn: 'https://ns-one.example',
-        name: 'ns-one.example',
-        active: true,
-        grants: [],
-        id: 'ns-one.example',
-        kasKeys: [],
-      };
-
-      const kasOne: KeyAccessServer = {
-        $typeName: 'policy.KeyAccessServer',
-        id: 'kas-one-id',
-        kasKeys: [],
-        uri: 'https://kas-one.example/kas',
-        publicKey: {
-          $typeName: 'policy.PublicKey',
-          remote: 'https://kas-one.example/kas',
-        } as unknown as KeyAccessServer['publicKey'],
-        sourceType: SourceType.EXTERNAL,
-        name: 'kas-one.example',
-      };
-      const kasTwo: KeyAccessServer = {
-        $typeName: 'policy.KeyAccessServer',
-        id: 'kas-two-id',
-        kasKeys: [],
-        uri: 'https://kas-two.example/kas',
-        publicKey: {
-          remote: 'https://kas-two.example/kas',
-        } as unknown as KeyAccessServer['publicKey'],
-        sourceType: SourceType.EXTERNAL,
-        name: 'kas-two.example',
-      };
-
-      const attrOne: Attribute = {
-        fqn: 'https://kas-one.example/attr/attr-to-test',
-        namespace: nsOne,
-        active: true,
-        name: 'Classification',
-        rule: AttributeRuleType.ALL_OF,
-        $typeName: 'policy.Attribute',
-        grants: [],
-        id: 'attr-one-id',
-        kasKeys: [],
-        values: [],
-      };
-
-      const attrOneValueOneKey = {
-        algorithm: 'ec:secp256r1',
-        kid: 'attr-one-value-one-key',
-        publicKey: Mocks.entityECPublicKey,
-        url: kasOne.uri,
-      } satisfies KasPublicKeyInfo;
-      const attrOneValueTwoKey = {
-        algorithm: 'ec:secp256r1',
-        kid: 'attr-one-value-two-key',
-        publicKey: Mocks.extraECPublicKey,
-        url: kasTwo.uri,
-      } satisfies KasPublicKeyInfo;
-
-      const attrOneValueOne: Value = {
-        $typeName: 'policy.Value',
-        fqn: 'https://kas-one.example/attr/attr-to-test/value/one',
-        kasKeys: [
-          {
-            $typeName: 'policy.SimpleKasKey',
-            kasId: kasOne.id,
-            kasUri: kasOne.uri,
-            publicKey: {
-              $typeName: 'policy.SimpleKasPublicKey',
-              algorithm: 3,
-              kid: attrOneValueOneKey.kid,
-              pem: attrOneValueOneKey.publicKey,
-            },
-          },
-        ],
-        id: 'attr-value-one-id',
-        attribute: attrOne,
-        value: 'one',
-        grants: [],
-        active: true,
-        subjectMappings: [],
-        resourceMappings: [],
-        obligations: [],
-      };
-      const attrOneValueTwo: Value = {
-        $typeName: 'policy.Value',
-        fqn: 'https://kas-one.example/attr/attr-to-test/value/two',
-        kasKeys: [
-          {
-            $typeName: 'policy.SimpleKasKey',
-            kasId: kasTwo.id,
-            kasUri: kasTwo.uri,
-            publicKey: {
-              $typeName: 'policy.SimpleKasPublicKey',
-              algorithm: 3,
-              kid: attrOneValueTwoKey.kid,
-              pem: attrOneValueTwoKey.publicKey,
-            },
-          },
-        ],
-        id: 'attr-value-two-id',
-        attribute: attrOne,
-        value: 'two',
-        grants: [],
-        active: true,
-        subjectMappings: [],
-        resourceMappings: [],
-        obligations: [],
-      };
-
-      const attrValueByFqnResponse: GetAttributeValuesByFqnsResponse = {
-        $typeName: 'policy.attributes.GetAttributeValuesByFqnsResponse',
-        fqnAttributeValues: {
-          [attrOneValueOne.fqn]: {
-            $typeName: 'policy.attributes.GetAttributeValuesByFqnsResponse.AttributeAndValue',
-            attribute: attrOne,
-            value: attrOneValueOne,
-          },
-          [attrOneValueTwo.fqn]: {
-            $typeName: 'policy.attributes.GetAttributeValuesByFqnsResponse.AttributeAndValue',
-            attribute: attrOne,
-            value: attrOneValueTwo,
-          },
-        },
-      };
-
-      fetchStub.returns(createFakeResponse({ error: 'Not Found' }, false, 404));
-      fetchStub.onCall(0).returns(createFakeResponse(emptyKeyMappingsResponse));
-      fetchStub.onCall(1).returns(createFakeResponse(attrValueByFqnResponse));
-      fetchStub.onCall(4).returns(createFakeResponse(attrOneValueOneKey));
-      fetchStub.onCall(7).returns(createFakeResponse(attrOneValueTwoKey));
-
-      const encryptParams = new EncryptParamsBuilder()
-        .withStringSource('some data to encrypt')
-        .withAttributes([attrOneValueOne.fqn, attrOneValueTwo.fqn])
-        .withAutoconfigure()
-        .build();
-
-      const stream = await client.encrypt(encryptParams);
-      assert(
-        stream.manifest.encryptionInformation.keyAccess.length === 2,
-        'Should have 2 items in KAO'
+      const stream = await client.encrypt(
+        new EncryptParamsBuilder()
+          .withStringSource('message')
+          .withAttributes([mappedFqn, unmappedFqn])
+          .withAutoconfigure()
+          .build()
       );
+      const keyAccess = stream.manifest.encryptionInformation.keyAccess;
+      assert.sameDeepMembers(
+        keyAccess.map(({ url, kid }) => ({ url, kid })),
+        [
+          { url: mappedKas, kid: firstKid },
+          { url: otherKas, kid: secondKid },
+        ]
+      );
+      assert.notEqual(keyAccess[0].sid, keyAccess[1].sid, 'ALL_OF requires separate splits');
+      assert.equal(fetchStub.callCount, 1, 'complete mappings need no other network calls');
     });
+  }
+
+  it('ignores value, attribute, and namespace grants and uses only the WellKnown Base Key', async () => {
+    const grant = { id: 'grant-id', uri: 'https://grant.example/kas' };
+    const value = create(ValueSchema, {
+      fqn: unmappedFqn,
+      grants: [grant],
+      attribute: {
+        fqn: attributeFqn,
+        rule: AttributeRuleTypeEnum.ALL_OF,
+        grants: [grant],
+        namespace: { fqn: 'https://example.com', grants: [grant] },
+      },
+    });
+    fetchStub.callsFake((input: string | URL | Request) => {
+      const url = urlFor(input);
+      if (url.includes('GetWellKnownConfiguration'))
+        return Promise.resolve(jsonResponse(baseConfiguration));
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const stream = await client.encrypt({
+      ...new EncryptParamsBuilder().withStringSource('message').withAutoconfigure().build(),
+      scope: { attributeValues: [value] },
+    });
+    assert.deepEqual(
+      stream.manifest.encryptionInformation.keyAccess.map(({ url, kid }) => ({ url, kid })),
+      [{ url: baseKas, kid: 'base-kid' }]
+    );
+    assert.equal(fetchStub.callCount, 1);
   });
 
-  describe('attributeValues with grants', () => {
-    it('should create multiple splits for ALL_OF', async () => {
-      const nsOne: Namespace = {
-        $typeName: 'policy.Namespace',
-        fqn: 'https://ns-one.example',
-        name: 'ns-one.example',
-        active: true,
-        grants: [],
-        id: 'ns-one.example',
-        kasKeys: [],
-      };
+  for (const missing of ['empty', 'omitted'] as const) {
+    it(`retains an ${missing} mapping alongside mapped recipients`, async () => {
+      fetchStub.callsFake((input: string | URL | Request) => {
+        const url = urlFor(input);
+        if (url.includes('GetKeyMappingsByFqns')) {
+          return Promise.resolve(
+            jsonResponse({
+              fqnKeyMappings: {
+                [mappedFqn]: {
+                  rule: AttributeRuleTypeEnum.ALL_OF,
+                  keys: [mappedKey(mappedKas, 'mapped-kid', Mocks.entityECPublicKey)],
+                },
+                ...(missing === 'empty'
+                  ? { [unmappedFqn]: { rule: AttributeRuleTypeEnum.ALL_OF, keys: [] } }
+                  : {}),
+              },
+            })
+          );
+        }
+        if (url.includes('GetWellKnownConfiguration'))
+          return Promise.resolve(jsonResponse(baseConfiguration));
+        throw new Error(`unexpected fetch: ${url}`);
+      });
 
-      const kasOne: KeyAccessServer = {
-        $typeName: 'policy.KeyAccessServer',
-        id: 'kas-one-id',
-        kasKeys: [],
-        uri: 'https://kas-one.example/kas',
-        publicKey: {
-          $typeName: 'policy.PublicKey',
-          remote: 'https://kas-one.example/kas',
-        } as unknown as KeyAccessServer['publicKey'],
-        sourceType: SourceType.EXTERNAL,
-        name: 'kas-one.example',
-      };
-      const kasTwo: KeyAccessServer = {
-        $typeName: 'policy.KeyAccessServer',
-        id: 'kas-two-id',
-        kasKeys: [],
-        uri: 'https://kas-two.example/kas',
-        publicKey: {
-          remote: 'https://kas-two.example/kas',
-        } as unknown as KeyAccessServer['publicKey'],
-        sourceType: SourceType.EXTERNAL,
-        name: 'kas-two.example',
-      };
-
-      const attrOne: Attribute = {
-        fqn: 'https://kas-one.example/attr/attr-to-test',
-        namespace: nsOne,
-        active: true,
-        name: 'Classification',
-        rule: AttributeRuleType.ALL_OF,
-        $typeName: 'policy.Attribute',
-        grants: [],
-        id: 'attr-one-id',
-        kasKeys: [],
-        values: [],
-      };
-
-      const attrOneValueOne: Value = {
-        $typeName: 'policy.Value',
-        fqn: 'https://kas-one.example/attr/attr-to-test/value/one',
-        kasKeys: [],
-        id: 'attr-value-one-id',
-        attribute: attrOne,
-        value: 'one',
-        grants: [kasOne],
-        active: true,
-        subjectMappings: [],
-        resourceMappings: [],
-        obligations: [],
-      };
-      const attrOneValueTwo: Value = {
-        $typeName: 'policy.Value',
-        fqn: 'https://kas-one.example/attr/attr-to-test/value/two',
-        kasKeys: [],
-        id: 'attr-value-two-id',
-        attribute: attrOne,
-        value: 'two',
-        grants: [kasTwo],
-        active: true,
-        subjectMappings: [],
-        resourceMappings: [],
-        obligations: [],
-      };
-
-      const attrValueByFqnResponse: GetAttributeValuesByFqnsResponse = {
-        $typeName: 'policy.attributes.GetAttributeValuesByFqnsResponse',
-        fqnAttributeValues: {
-          [attrOneValueOne.fqn]: {
-            $typeName: 'policy.attributes.GetAttributeValuesByFqnsResponse.AttributeAndValue',
-            attribute: attrOne,
-            value: attrOneValueOne,
-          },
-          [attrOneValueTwo.fqn]: {
-            $typeName: 'policy.attributes.GetAttributeValuesByFqnsResponse.AttributeAndValue',
-            attribute: attrOne,
-            value: attrOneValueTwo,
-          },
-        },
-      };
-
-      const attrOneValueOneKey: KasPublicKeyInfo = {
-        algorithm: 'ec:secp256r1',
-        kid: 'attr-one-value-one-key',
-        publicKey: Mocks.entityECPublicKey,
-        url: kasOne.uri,
-      };
-      const attrOneValueTwoKey: KasPublicKeyInfo = {
-        algorithm: 'ec:secp256r1',
-        kid: 'attr-one-value-two-key',
-        publicKey: Mocks.extraECPublicKey,
-        url: kasTwo.uri,
-      };
-
-      fetchStub.returns(createFakeResponse({ error: 'Not Found' }, false, 404));
-      fetchStub.onCall(0).returns(createFakeResponse(emptyKeyMappingsResponse));
-      fetchStub.onCall(1).returns(createFakeResponse(attrValueByFqnResponse));
-      fetchStub.onCall(4).returns(createFakeResponse(attrOneValueOneKey));
-      fetchStub.onCall(7).returns(createFakeResponse(attrOneValueTwoKey));
-
-      const encryptParams = new EncryptParamsBuilder()
-        .withStringSource('some data to encrypt')
-        .withAttributes([attrOneValueOne.fqn, attrOneValueTwo.fqn])
-        .withAutoconfigure()
-        .build();
-
-      const stream = await client.encrypt(encryptParams);
-      assert(
-        stream.manifest.encryptionInformation.keyAccess.length === 2,
-        'Should have 2 items in KAO'
+      const stream = await client.encrypt(
+        new EncryptParamsBuilder()
+          .withStringSource('message')
+          .withAttributes([mappedFqn, unmappedFqn])
+          .withAutoconfigure()
+          .build()
       );
+      const keyAccess = stream.manifest.encryptionInformation.keyAccess;
+      assert.sameDeepMembers(
+        keyAccess.map(({ url, kid }) => ({ url, kid })),
+        [
+          { url: mappedKas, kid: 'mapped-kid' },
+          { url: baseKas, kid: 'base-kid' },
+        ]
+      );
+      assert.notEqual(keyAccess[0].sid, keyAccess[1].sid, 'both ALL_OF values must participate');
+      const policy = JSON.parse(base64.decode(stream.manifest.encryptionInformation.policy)) as {
+        body: { dataAttributes: Array<{ attribute: string }> };
+      };
+      assert.sameMembers(
+        policy.body.dataAttributes.map(({ attribute }) => attribute),
+        [mappedFqn, unmappedFqn]
+      );
+      assert.equal(fetchStub.callCount, 2, 'no deprecated RPC or key endpoint is used');
     });
+  }
+
+  it('includes hydrated unmapped values in both the policy and recipients with partial explicit scope', async () => {
+    const mappedValue = create(ValueSchema, {
+      fqn: mappedFqn,
+      attribute: { fqn: attributeFqn, rule: AttributeRuleTypeEnum.ALL_OF },
+      kasKeys: [mappedKey(mappedKas, 'mapped-kid', Mocks.entityECPublicKey)],
+    });
+    fetchStub.callsFake((input: string | URL | Request) => {
+      const url = urlFor(input);
+      if (url.includes('GetKeyMappingsByFqns')) {
+        return Promise.resolve(
+          jsonResponse({
+            fqnKeyMappings: { [unmappedFqn]: { rule: AttributeRuleTypeEnum.ALL_OF, keys: [] } },
+          })
+        );
+      }
+      if (url.includes('GetWellKnownConfiguration'))
+        return Promise.resolve(jsonResponse(baseConfiguration));
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const stream = await client.encrypt({
+      ...new EncryptParamsBuilder().withStringSource('message').withAutoconfigure().build(),
+      scope: { attributes: [mappedFqn, unmappedFqn], attributeValues: [mappedValue] },
+    });
+    const keyAccess = stream.manifest.encryptionInformation.keyAccess;
+    assert.sameDeepMembers(
+      keyAccess.map(({ url, kid }) => ({ url, kid })),
+      [
+        { url: mappedKas, kid: 'mapped-kid' },
+        { url: baseKas, kid: 'base-kid' },
+      ]
+    );
+    assert.notEqual(keyAccess[0].sid, keyAccess[1].sid);
+    const policy = JSON.parse(base64.decode(stream.manifest.encryptionInformation.policy)) as {
+      body: { dataAttributes: Array<{ attribute: string }> };
+    };
+    assert.sameMembers(
+      policy.body.dataAttributes.map(({ attribute }) => attribute),
+      [mappedFqn, unmappedFqn]
+    );
+    assert.equal(fetchStub.callCount, 2);
+  });
+
+  it('shares an ANY_OF split when the first requested FQN is omitted from mappings', async () => {
+    fetchStub.callsFake((input: string | URL | Request) => {
+      const url = urlFor(input);
+      if (url.includes('GetKeyMappingsByFqns')) {
+        return Promise.resolve(
+          jsonResponse({
+            fqnKeyMappings: {
+              [mappedFqn]: {
+                rule: AttributeRuleTypeEnum.ANY_OF,
+                keys: [mappedKey(mappedKas, 'mapped-kid', Mocks.entityECPublicKey)],
+              },
+            },
+          })
+        );
+      }
+      if (url.includes('GetWellKnownConfiguration'))
+        return Promise.resolve(jsonResponse(baseConfiguration));
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    const stream = await client.encrypt(
+      new EncryptParamsBuilder()
+        .withStringSource('message')
+        .withAttributes([unmappedFqn, mappedFqn])
+        .withAutoconfigure()
+        .build()
+    );
+    const keyAccess = stream.manifest.encryptionInformation.keyAccess;
+    assert.sameDeepMembers(
+      keyAccess.map(({ url, kid }) => ({ url, kid })),
+      [
+        { url: baseKas, kid: 'base-kid' },
+        { url: mappedKas, kid: 'mapped-kid' },
+      ]
+    );
+    assert.isString(keyAccess[0].sid);
+    assert.isNotEmpty(keyAccess[0].sid);
+    assert.equal(keyAccess[0].sid, keyAccess[1].sid);
+    assert.equal(fetchStub.callCount, 2);
+  });
+
+  it('requires a Base Key when autoconfigure receives an empty explicit split plan', async () => {
+    fetchStub.callsFake((input: string | URL | Request) => {
+      const url = urlFor(input);
+      if (url.includes('GetWellKnownConfiguration'))
+        return Promise.resolve(jsonResponse({ configuration: {} }));
+      if (url.includes('PublicKey') || url.includes('kas_public_key')) {
+        return Promise.resolve(
+          jsonResponse({
+            publicKey: Mocks.kasPublicKey,
+            kid: 'legacy-kid',
+            algorithm: 'rsa:2048',
+            url: defaultKas,
+          })
+        );
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    await expectBaseKeyError(
+      client.encrypt({
+        ...new EncryptParamsBuilder().withStringSource('message').withAutoconfigure().build(),
+        splitPlan: [],
+      })
+    );
+    assert.equal(fetchStub.callCount, 1, 'must not fall back to legacy key endpoints');
+  });
+
+  it('uses the WellKnown Base Key when autoconfiguring an empty policy', async () => {
+    fetchStub.callsFake((input: string | URL | Request) => {
+      const url = urlFor(input);
+      if (url.includes('GetWellKnownConfiguration'))
+        return Promise.resolve(jsonResponse(baseConfiguration));
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    const stream = await client.encrypt(
+      new EncryptParamsBuilder().withStringSource('message').withAutoconfigure().build()
+    );
+    assert.deepEqual(
+      stream.manifest.encryptionInformation.keyAccess.map(({ url, kid }) => ({ url, kid })),
+      [{ url: baseKas, kid: 'base-kid' }]
+    );
+    const policy = JSON.parse(base64.decode(stream.manifest.encryptionInformation.policy)) as {
+      body: { dataAttributes: Array<{ attribute: string }> };
+    };
+    assert.isEmpty(policy.body.dataAttributes);
+    assert.equal(fetchStub.callCount, 1);
+  });
+
+  for (const kid of ['   ', 42]) {
+    it(`rejects a Base Key with malformed KID ${JSON.stringify(kid)}`, async () => {
+      fetchStub.callsFake((input: string | URL | Request) => {
+        const url = urlFor(input);
+        if (url.includes('GetWellKnownConfiguration'))
+          return Promise.resolve(
+            jsonResponse({
+              configuration: {
+                base_key: {
+                  ...baseConfiguration.configuration.base_key,
+                  public_key: { ...baseConfiguration.configuration.base_key.public_key, kid },
+                },
+              },
+            })
+          );
+        throw new Error(`unexpected fetch: ${url}`);
+      });
+      await expectBaseKeyError(
+        client.encrypt(
+          new EncryptParamsBuilder().withStringSource('message').withAutoconfigure().build()
+        )
+      );
+      assert.equal(fetchStub.callCount, 1);
+    });
+  }
+
+  it('rejects incomplete selected mapping material without any key lookup', async () => {
+    const value = create(ValueSchema, {
+      fqn: mappedFqn,
+      attribute: { fqn: attributeFqn, rule: AttributeRuleTypeEnum.ALL_OF },
+      kasKeys: [
+        { kasUri: mappedKas, publicKey: { algorithm: Algorithm.EC_P256, kid: 'mapped-kid' } },
+      ],
+    });
+    fetchStub.callsFake((input: string | URL | Request) => {
+      throw new Error(`unexpected fetch: ${urlFor(input)}`);
+    });
+    try {
+      await client.encrypt({
+        ...new EncryptParamsBuilder().withStringSource('message').withAutoconfigure().build(),
+        scope: { attributeValues: [value] },
+      });
+      assert.fail('expected an incomplete mapping error');
+    } catch (error) {
+      assert.instanceOf(error, ConfigurationError);
+      assert.match(error.message, /incomplete.*mapping/i);
+    }
+    assert.equal(fetchStub.callCount, 0);
+  });
+
+  it('uses supplied matching key material for an explicit split without an algorithm or lookup', async () => {
+    const value = create(ValueSchema, {
+      fqn: mappedFqn,
+      attribute: { fqn: attributeFqn, rule: AttributeRuleTypeEnum.ALL_OF },
+      kasKeys: [mappedKey(mappedKas, 'mapped-kid', Mocks.entityECPublicKey)],
+    });
+    fetchStub.callsFake((input: string | URL | Request) => {
+      throw new Error(`unexpected fetch: ${urlFor(input)}`);
+    });
+    const stream = await client.encrypt({
+      ...new EncryptParamsBuilder().withStringSource('message').withAutoconfigure().build(),
+      scope: { attributeValues: [value] },
+      splitPlan: [{ kas: mappedKas, kid: 'mapped-kid', sid: '1' }],
+    });
+    assert.deepEqual(
+      stream.manifest.encryptionInformation.keyAccess.map(({ url, kid }) => ({ url, kid })),
+      [{ url: mappedKas, kid: 'mapped-kid' }]
+    );
+    assert.equal(fetchStub.callCount, 0);
+  });
+
+  it('rejects mixed mapped and unmapped values when the Base Key is unavailable', async () => {
+    fetchStub.callsFake((input: string | URL | Request) => {
+      const url = urlFor(input);
+      if (url.includes('GetKeyMappingsByFqns'))
+        return Promise.resolve(
+          jsonResponse({
+            fqnKeyMappings: {
+              [mappedFqn]: {
+                rule: AttributeRuleTypeEnum.ALL_OF,
+                keys: [mappedKey(mappedKas, 'mapped-kid', Mocks.entityECPublicKey)],
+              },
+              [unmappedFqn]: { rule: AttributeRuleTypeEnum.ALL_OF, keys: [] },
+            },
+          })
+        );
+      if (url.includes('GetWellKnownConfiguration'))
+        return Promise.resolve(jsonResponse({ configuration: {} }));
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    await expectBaseKeyError(
+      client.encrypt(
+        new EncryptParamsBuilder()
+          .withStringSource('message')
+          .withAttributes([mappedFqn, unmappedFqn])
+          .withAutoconfigure()
+          .build()
+      )
+    );
+    assert.equal(fetchStub.callCount, 2);
+  });
+
+  it('rejects grant-only values without a usable Base Key', async () => {
+    const value = create(ValueSchema, {
+      fqn: unmappedFqn,
+      grants: [{ id: 'grant-id', uri: 'https://grant.example/kas' }],
+      attribute: { fqn: attributeFqn, rule: AttributeRuleTypeEnum.ALL_OF },
+    });
+    fetchStub.callsFake((input: string | URL | Request) => {
+      const url = urlFor(input);
+      if (url.includes('GetWellKnownConfiguration'))
+        return Promise.resolve(jsonResponse({ configuration: {} }));
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    await expectBaseKeyError(
+      client.encrypt({
+        ...new EncryptParamsBuilder().withStringSource('message').withAutoconfigure().build(),
+        scope: { attributeValues: [value] },
+      })
+    );
+    assert.equal(fetchStub.callCount, 1);
+  });
+
+  for (const [description, baseKey] of [
+    ['a missing Base Key', undefined],
+    [
+      'a Base Key missing its KID',
+      {
+        ...baseConfiguration.configuration.base_key,
+        public_key: { ...baseConfiguration.configuration.base_key.public_key, kid: '' },
+      },
+    ],
+    [
+      'a Base Key with invalid PEM',
+      {
+        ...baseConfiguration.configuration.base_key,
+        public_key: { ...baseConfiguration.configuration.base_key.public_key, pem: 'not a key' },
+      },
+    ],
+    [
+      'a Base Key with an invalid KAS URI',
+      { ...baseConfiguration.configuration.base_key, kas_uri: 'not a url' },
+    ],
+  ] as const) {
+    it(`rejects ${description} without trying legacy key endpoints`, async () => {
+      fetchStub.callsFake((input: string | URL | Request) => {
+        const url = urlFor(input);
+        if (url.includes('GetWellKnownConfiguration')) {
+          return Promise.resolve(jsonResponse({ configuration: { base_key: baseKey } }));
+        }
+        throw new Error(`unexpected fetch: ${url}`);
+      });
+      await expectBaseKeyError(
+        client.encrypt(
+          new EncryptParamsBuilder().withStringSource('message').withAutoconfigure().build()
+        )
+      );
+      assert.equal(fetchStub.callCount, 1);
+    });
+  }
+
+  it('does not fall back to the deprecated attribute RPC when key mappings are unimplemented', async () => {
+    fetchStub.callsFake((input: string | URL | Request) => {
+      const url = urlFor(input);
+      if (url.includes('GetKeyMappingsByFqns')) {
+        return Promise.resolve(
+          jsonResponse({ code: 'unimplemented', message: 'not implemented' }, 501)
+        );
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+    try {
+      await client.encrypt(
+        new EncryptParamsBuilder()
+          .withStringSource('message')
+          .withAttributes([mappedFqn])
+          .withAutoconfigure()
+          .build()
+      );
+      assert.fail('expected the mapping RPC failure');
+    } catch (error) {
+      assert.match((error as Error).message, /GetKeyMappingsByFqns/);
+    }
+    assert.equal(fetchStub.callCount, 1);
   });
 });

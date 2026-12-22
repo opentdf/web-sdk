@@ -40,6 +40,7 @@ import {
   OriginAllowList,
 } from '../../../src/access.js';
 import { ConfigurationError } from '../../../src/errors.js';
+import { fetchKasBasePubKey } from '../../../src/access/access-rpc.js';
 import { AesGcmCipher } from '../ciphers/aes-gcm-cipher.js';
 import {
   isEcKeyAlgorithm,
@@ -566,10 +567,15 @@ export class Client {
     }
     const keyMiddleware = keyMiddlewareOpt ?? (() => defaultKeyMiddleware(this.cryptoService));
     const scope = opts.scope ?? { attributes: [], dissem: [] };
+    // An empty split plan cannot bypass autoconfiguration.
+    const useAutoconfigure = !!autoconfigure && !preconfiguredSplitPlan?.length;
 
-    for (const attributeValue of scope.attributeValues || []) {
-      for (const kasKey of attributeValue.kasKeys) {
-        if (kasKey.publicKey !== undefined) {
+    // Explicit split plans may resolve their keys from the supplied values.
+    // Autoconfiguration validates and caches effective mappings below instead.
+    if (!useAutoconfigure) {
+      for (const attributeValue of scope.attributeValues || []) {
+        for (const kasKey of attributeValue.kasKeys) {
+          if (kasKey.publicKey === undefined) continue;
           await putKasKeyIntoCache(
             this.kasKeyInfoCache,
             {
@@ -583,7 +589,18 @@ export class Client {
       }
     }
 
-    const policyObject = asPolicy(scope);
+    // A partial set of explicit values must not omit requested attributes from
+    // the policy. Preserve policyObject overrides and the existing complete case.
+    const hasPartialValues =
+      useAutoconfigure &&
+      scope.attributeValues &&
+      scope.attributes?.some((attribute) => {
+        const fqn = typeof attribute === 'string' ? attribute : attribute.attribute;
+        return !scope.attributeValues?.some((value) => value.fqn === fqn);
+      });
+    const policyObject = asPolicy(
+      hasPartialValues ? { ...scope, attributeValues: undefined } : scope
+    );
     validatePolicyObject(policyObject);
 
     const splitPlan: {
@@ -592,14 +609,34 @@ export class Client {
       pem: string;
       sid?: string;
     }[] = [];
-    if (preconfiguredSplitPlan) {
+    if (preconfiguredSplitPlan && !useAutoconfigure) {
       for (const preconfiguredSplit of preconfiguredSplitPlan) {
-        const kasPublicKeyInfo = await this._doFetchKasKeyWithCache(
-          this.kasKeyInfoCache,
-          preconfiguredSplit.kas,
-          wrappingKeyAlgorithm,
-          preconfiguredSplit.kid
-        );
+        // A specific KID can use complete caller-supplied material directly when
+        // no algorithm was requested, without an implicit public-key lookup.
+        const suppliedKey =
+          !wrappingKeyAlgorithm && preconfiguredSplit.kid
+            ? scope.attributeValues
+                ?.flatMap(effectiveKasKeys)
+                .find(
+                  (key) =>
+                    key.kasUri === preconfiguredSplit.kas &&
+                    key.publicKey?.kid === preconfiguredSplit.kid &&
+                    !!key.publicKey?.pem
+                )
+            : undefined;
+        const kasPublicKeyInfo = suppliedKey?.publicKey
+          ? await resolveKasInfo(
+              suppliedKey.publicKey.pem,
+              suppliedKey.kasUri,
+              this.cryptoService,
+              suppliedKey.publicKey.kid
+            )
+          : await this._doFetchKasKeyWithCache(
+              this.kasKeyInfoCache,
+              preconfiguredSplit.kas,
+              wrappingKeyAlgorithm,
+              preconfiguredSplit.kid
+            );
         splitPlan.push({
           kas: kasPublicKeyInfo.url,
           kid: kasPublicKeyInfo.kid,
@@ -607,12 +644,10 @@ export class Client {
           sid: preconfiguredSplit.sid,
         });
       }
-    } else if (autoconfigure) {
-      const attributeValues = scope.attributeValues ?? [];
-      if (!scope.attributes) {
-        scope.attributes = attributeValues.map(({ fqn }) => fqn);
-      }
-      const attributeFQNs = (scope.attributes ?? []).map((attribute) =>
+    } else if (useAutoconfigure) {
+      const attributeValues = [...(scope.attributeValues ?? [])];
+      const attributes = scope.attributes ?? attributeValues.map(({ fqn }) => fqn);
+      const attributeFQNs = attributes.map((attribute) =>
         typeof attribute === 'string' ? attribute : attribute.attribute
       );
       const fqnsWithoutValues = attributeFQNs.filter((fqn) =>
@@ -648,87 +683,80 @@ export class Client {
         );
       }
 
+      // A missing mapping is represented by the platform Base Key before planning,
+      // so every value still participates in its attribute's boolean rule.
+      let baseKey: SimpleKasKey | undefined;
+      const getBaseKey = async (): Promise<SimpleKasKey> => {
+        if (baseKey) return baseKey;
+        try {
+          const info = await fetchKasBasePubKey(
+            this.platformUrl ?? opts.defaultKASEndpoint ?? this.kasEndpoint
+          );
+          if (
+            !info.url ||
+            typeof info.kid !== 'string' ||
+            !info.kid.trim() ||
+            !info.publicKey ||
+            !validateSecureUrl(info.url)
+          ) {
+            throw new Error('Incomplete or invalid Base Key');
+          }
+          // Reject malformed URLs and PEMs rather than creating unusable KAOs.
+          new URL(info.url);
+          await algorithmFromPEM(info.publicKey, this.cryptoService);
+          baseKey = {
+            $typeName: 'policy.SimpleKasKey',
+            kasId: '',
+            kasUri: info.url,
+            publicKey: {
+              $typeName: 'policy.SimpleKasPublicKey',
+              algorithm: Algorithm.UNSPECIFIED,
+              kid: info.kid,
+              pem: info.publicKey,
+            },
+          };
+          return baseKey;
+        } catch (error) {
+          throw new ConfigurationError(
+            'No usable key mappings or WellKnown Base Key; configure key mappings or a valid platform Base Key',
+            error instanceof Error ? error : undefined
+          );
+        }
+      };
+
+      const plannedValues = [];
       for (const attributeValue of attributeValues) {
-        for (const kasKey of effectiveKasKeys(attributeValue)) {
-          if (kasKey.publicKey !== undefined) {
-            await putKasKeyIntoCache(
-              this.kasKeyInfoCache,
-              {
-                // TypeScript is silly and cannot infer that publicKey is not undefined, without re-referencing it like this, even though we checked already.
-                ...kasKey,
-                publicKey: kasKey.publicKey,
-              },
-              this.cryptoService
+        const keys = effectiveKasKeys(attributeValue);
+        if (!keys.length) {
+          plannedValues.push({ ...attributeValue, kasKeys: [await getBaseKey()] });
+          continue;
+        }
+        for (const kasKey of keys) {
+          if (!kasKey.kasUri || !kasKey.publicKey?.kid || !kasKey.publicKey.pem) {
+            throw new ConfigurationError(
+              `Incomplete key mappings for [${attributeValue.fqn}]; configure complete key mappings or remove them to use the Base Key`
             );
           }
+          await putKasKeyIntoCache(
+            this.kasKeyInfoCache,
+            { ...kasKey, publicKey: kasKey.publicKey },
+            this.cryptoService
+          );
         }
+        plannedValues.push(attributeValue);
       }
 
-      const detailedPlan = plan(attributeValues);
-      for (const item of detailedPlan) {
-        if ('kid' in item.kas) {
-          const pemAlgorithm = await algorithmFromPEM(item.kas.pem, this.cryptoService);
-          const kasPublicKeyInfo = await this._doFetchKasKeyWithCache(
-            this.kasKeyInfoCache,
-            item.kas.kasUri,
-            pemAlgorithm,
-            item.kas.kid
-          );
-          splitPlan.push({
-            kas: kasPublicKeyInfo.url,
-            kid: kasPublicKeyInfo.kid,
-            pem: kasPublicKeyInfo.publicKey,
-            sid: item.sid,
-          });
-          continue;
+      if (!plannedValues.length) {
+        const key = await getBaseKey();
+        splitPlan.push({ kas: key.kasUri, kid: key.publicKey!.kid, pem: key.publicKey!.pem });
+      } else {
+        for (const item of plan(plannedValues)) {
+          // plan() returns mapped key holders only; their material is already complete.
+          const kas = item.kas;
+          splitPlan.push({ kas: kas.kasUri, kid: kas.kid, pem: kas.pem, sid: item.sid });
         }
-
-        if (!item.kas.publicKey) {
-          const kasPublicKeyInfo = await this._doFetchKasKeyWithCache(
-            this.kasKeyInfoCache,
-            item.kas.uri,
-            wrappingKeyAlgorithm,
-            undefined
-          );
-          splitPlan.push({
-            kas: kasPublicKeyInfo.url,
-            kid: kasPublicKeyInfo.kid,
-            pem: kasPublicKeyInfo.publicKey,
-            sid: item.sid,
-          });
-          continue;
-        }
-
-        switch (item.kas.publicKey.publicKey.case) {
-          case 'remote': {
-            const kasPublicKeyInfo = await this._doFetchKasKeyWithCache(
-              this.kasKeyInfoCache,
-              item.kas.publicKey.publicKey.value,
-              wrappingKeyAlgorithm,
-              undefined
-            );
-            splitPlan.push({
-              kas: kasPublicKeyInfo.url,
-              kid: kasPublicKeyInfo.kid,
-              pem: kasPublicKeyInfo.publicKey,
-              sid: item.sid,
-            });
-            break;
-          }
-
-          case 'cached':
-            for (const cachedPublicKey of item.kas.publicKey.publicKey.value.keys) {
-              splitPlan.push({
-                kas: item.kas.uri,
-                kid: cachedPublicKey.kid,
-                pem: cachedPublicKey.pem,
-                sid: item.sid,
-              });
-            }
-            break;
-
-          default:
-            throw new Error('Unknown public key type');
+        if (!splitPlan.length) {
+          throw new ConfigurationError('Unable to plan key mappings or Base Key for attributes');
         }
       }
     }

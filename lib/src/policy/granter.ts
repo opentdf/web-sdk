@@ -1,10 +1,10 @@
 import { ConfigurationError } from '../errors.js';
-import type { Attribute, KeyAccessServer, Value } from './attributes.js';
+import type { Attribute, Value } from './attributes.js';
 import { AttributeRuleType } from './attributes.js';
 import type { SimpleKasPublicKey } from '../platform/policy/objects_pb.js';
 import { effectiveKasKeys } from './kas-keys.js';
 
-type KeyHolder = KeyAccessServer | (SimpleKasPublicKey & { kasUri: string });
+type KeyHolder = SimpleKasPublicKey & { kasUri: string };
 
 type KeySplitStep = {
   kas: KeyHolder;
@@ -76,17 +76,13 @@ export function plan(dataAttrs: Value[]): KeySplitStep[] {
       .filter((kasKey) => kasKey !== null);
   };
 
-  const addGrants = (valueFQN: string, gs?: KeyHolder[]): boolean => {
+  const addKeyHolders = (valueFQN: string, holders: KeyHolder[]): void => {
     if (!(valueFQN in granters)) {
       granters[valueFQN] = new Set();
     }
-    if (!gs?.length) {
-      return false;
+    for (const holder of holders) {
+      granters[valueFQN].add(holder);
     }
-    for (const g of gs) {
-      granters[valueFQN].add(g);
-    }
-    return true;
   };
 
   for (const v of dataAttrs) {
@@ -103,15 +99,7 @@ export function plan(dataAttrs: Value[]): KeySplitStep[] {
       };
     }
     allClauses[attrFqn].values.push(valFqn);
-    // Prioritize key mappings over grants
-    const kasKeyHolders = toKeyHolders(effectiveKasKeys(v));
-    if (kasKeyHolders.length) {
-      addGrants(valFqn, kasKeyHolders);
-    } else if (!addGrants(valFqn, v.grants)) {
-      if (!addGrants(valFqn, attribute.grants)) {
-        addGrants(valFqn, attribute.namespace?.grants);
-      }
-    }
+    addKeyHolders(valFqn, toKeyHolders(effectiveKasKeys(v)));
   }
   const kcs: ComplexBooleanClause[] = [];
   for (const attrClause of Object.values(allClauses)) {
@@ -141,14 +129,7 @@ function simplify(clauses: ComplexBooleanClause[]): KeySplitStep[] {
   function keyFor(granters: KeyHolder[]): string {
     const keyParts = granters
       .map((keyHolder) => {
-        const keyParts: string[] = [];
-        if ('kid' in keyHolder) {
-          keyParts.push(keyHolder.kasUri);
-          keyParts.push(keyHolder.kid);
-        } else {
-          keyParts.push(keyHolder.uri);
-          keyParts.push('');
-        }
+        const keyParts = [keyHolder.kasUri, keyHolder.kid];
         return [keyHolder, keyParts.join('/')] as [KeyHolder, string];
       })
       .sort(([, sortKeyA], [, sortKeyB]) => {
@@ -201,15 +182,7 @@ function simplify(clauses: ComplexBooleanClause[]): KeySplitStep[] {
     i += 1;
     const sid = '' + i;
     for (const kas of conjunction[k]) {
-      if ('kid' in kas) {
-        t.push({ sid, kas: kas, kid: kas.kid });
-      } else if (kas.publicKey && kas.publicKey.publicKey.case === 'cached') {
-        kas.publicKey.publicKey.value.keys.forEach((key) => {
-          t.push({ sid, kas: kas, kid: key.kid });
-        });
-      } else {
-        t.push({ sid, kas: kas });
-      }
+      t.push({ sid, kas, kid: kas.kid });
     }
   }
   return t;

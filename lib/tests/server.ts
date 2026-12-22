@@ -12,6 +12,7 @@ import { generateRandomNumber } from '../src/crypto/generateRandomNumber.js';
 import { toArrayBuffer, toCryptoBytes } from '../src/crypto/buffer.js';
 import { formatAsPem, removePemFormatting } from '../tdf3/src/crypto/crypto-utils.js';
 import { Binary } from '../tdf3/index.js';
+import { effectiveKasKeys } from '../src/policy/kas-keys.js';
 import { valueFor } from './web/policy/mock-attrs.js';
 import type { AttributeAndValue } from '../src/policy/attributes.js';
 import { getZtdfSalt } from '../tdf3/src/crypto/salt.js';
@@ -679,11 +680,11 @@ const kasHandler = async (req: IncomingMessage, res: ServerResponse) => {
           skipped++;
           continue;
         }
-        // The mock policy is configured with legacy KAS grants (no mapped kas_keys),
-        // so key mappings resolve to an empty key set and the client falls back to
-        // GetAttributeValuesByFqns for grant resolution. The real server normalizes
-        // response keys to lower case (resolveValueFqns), so mirror that here.
-        fqnKeyMappings[v.toLowerCase()] = { rule: value.attribute.rule, keys: value.kasKeys };
+        // The platform returns effective mappings indexed by normalized FQN.
+        fqnKeyMappings[v.toLowerCase()] = {
+          rule: value.attribute.rule,
+          keys: effectiveKasKeys(value),
+        };
       }
 
       if (skipped) {
